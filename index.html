@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
+  <?!= include('CSS'); ?>
+  <script>window.INITIAL_VIEW = <?!= JSON.stringify(initialView) ?>;</script>
+</head>
+<body>
+  <div class="d-flex" id="wrapper">
+    <!-- Sidebar -->
+    <div class="bg-dark text-white" id="sidebar-wrapper">
+      <div class="sidebar-heading text-center py-4 fs-4 fw-bold border-bottom border-secondary">
+        <i class="bi bi-box-seam"></i> OrderSys
+      </div>
+      <div class="list-group list-group-flush my-3">
+        <a href="#" data-view="dashboard" class="list-group-item list-group-item-action bg-transparent text-white active" onclick="showView('dashboard'); return false;">
+            <i class="bi bi-speedometer2 me-2"></i> Báo Cáo
+        </a>
+        <a href="#" data-view="placeOrder" class="list-group-item list-group-item-action bg-transparent text-white" onclick="showView('placeOrder'); return false;">
+            <i class="bi bi-cart-plus me-2"></i> Đặt Hàng
+        </a>
+        <a href="#" data-view="updateStatus" class="list-group-item list-group-item-action bg-transparent text-white" onclick="showView('updateStatus'); return false;">
+            <i class="bi bi-arrow-repeat me-2"></i> Cập Nhật Trạng Thái Đơn
+        </a>
+        <a href="#" data-view="checker" class="list-group-item list-group-item-action bg-transparent text-white" onclick="showView('checker'); return false;">
+            <i class="bi bi-clipboard-check me-2"></i> Kiểm Hàng
+        </a>
+        <a href="#" data-view="crew" class="list-group-item list-group-item-action bg-transparent text-white admin-only" style="display:none" onclick="showView('crew'); return false;">
+            <i class="bi bi-people me-2"></i> Bốc Xếp
+        </a>
+        <a href="#" data-view="productKg" class="list-group-item list-group-item-action bg-transparent text-white admin-only" style="display:none" onclick="showView('productKg'); return false;">
+            <i class="bi bi-box2 me-2"></i> Sản Phẩm (Kg)
+        </a>
+      </div>
+    </div>
+
+    <!-- Page Content -->
+    <div id="page-content-wrapper" class="w-100 bg-light">
+      <nav class="navbar navbar-expand-lg navbar-light bg-white border-bottom px-4">
+        <button class="btn btn-outline-secondary" id="menu-toggle"><i class="bi bi-list"></i></button>
+        <div class="ms-auto fw-bold text-secondary" id="user-info"></div>
+      </nav>
+
+      <div class="container-fluid p-4">
+
+        <!-- DASHBOARD VIEW -->
+        <div id="dashboard" class="view-section">
+          <h2 class="mb-4">Báo Cáo Quản Lý Đơn Hàng</h2>
+
+          <div class="row g-2 mb-4" id="kpiCards"></div>
+
+          <div class="card mb-4 shadow-sm">
+            <div class="card-body row g-3">
+              <div class="col-md-3">
+                <input type="text" class="form-control" id="searchOrders" placeholder="Tìm kiếm Đơn Khách..." oninput="filterOrders()">
+              </div>
+              <div class="col-md-3">
+                <select class="form-select" id="filterStatus" onchange="filterOrders()">
+                  <option value="">All Statuses</option>
+                </select>
+              </div>
+              <div class="col-md-3">
+                <button class="btn btn-secondary w-100" onclick="loadOrders()"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card shadow-sm">
+            <div class="card-body p-0 table-responsive">
+              <table class="table table-hover mb-0 align-middle" id="ordersTable">
+                <thead class="table-light">
+                  <tr>
+                    <th>Order ID</th>
+                    <th>Date</th>
+                    <th>Customer</th>
+                    <th>Products (Qty)</th>
+                    <th>Vehicle</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ordersTableBody">
+                  <tr><td colspan="7" class="text-center py-4">Loading orders...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- PLACE ORDER VIEW -->
+        <div id="placeOrder" class="view-section" style="display: none;">
+          <h2 class="mb-4">Tạo Đơn Hàng Mới</h2>
+          <div class="card shadow-sm max-w-800">
+            <div class="card-body">
+              <form id="orderForm" onsubmit="event.preventDefault(); submitOrderForm();">
+
+                <h5 class="border-bottom pb-2 mb-3">Thông Tin Khách Hàng</h5>
+                <div class="row mb-3">
+                  <div class="col-md-6">
+                    <label class="form-label">Chọn Khách <span class="text-danger">*</span></label>
+                    <input type="text" class="form-control picker-field" id="customerSearch" readonly
+                           placeholder="Chạm để chọn khách hàng..." onclick="pickCustomer()">
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label"> Địa Chỉ Giao Hàng <span class="text-danger">*</span></label>
+                    <input type="text" class="form-control" id="deliveryAddress" required>
+                  </div>
+                </div>
+
+                <h5 class="border-bottom pb-2 mb-3 mt-4">Mặt Hàng</h5>
+                <div class="table-responsive mb-3">
+                  <table class="table table-bordered" id="itemsTable">
+                    <thead class="table-light">
+                      <tr>
+                        <th>Product <span class="text-danger">*</span></th>
+                        <th class="col-qty">Số Lượng <span class="text-danger">*</span></th>
+                        <th class="col-del"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="itemsTableBody"></tbody>
+                  </table>
+                  <button type="button" class="btn btn-sm btn-outline-primary" onclick="addProductRow()"><i class="bi bi-plus-lg"></i> Thêm Sản Phẩm</button>
+                </div>
+
+                <h5 class="border-bottom pb-2 mb-3 mt-4">Thông Tin Giao Hàng</h5>
+                <div class="row mb-3">
+                  <div class="col-md-4">
+                    <label class="form-label">Ngày Giao <span class="text-danger">*</span></label>
+                    <input type="date" class="form-control" id="deliveryDate" required>
+                  </div>
+                  <div class="col-md-4">
+                    <label class="form-label">Loại Xe <span class="text-danger">*</span></label>
+                    <select class="form-select" id="vehicleType" required onchange="updateVehicleHint()"></select>
+                    <div class="form-text text-primary" id="vehicleHint"></div>
+                  </div>
+                  <div class="col-md-4">
+                    <label class="form-label">Ghi Chú</label>
+                    <input type="text" class="form-control" id="orderRemarks">
+                  </div>
+                </div>
+
+                <div class="text-end mt-4">
+                  <button type="button" class="btn btn-secondary me-2" onclick="resetOrderForm()">Xóa</button>
+                  <button type="submit" class="btn btn-primary" id="btnSubmitOrder"><i class="bi bi-save"></i> Đặt Hàng</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- UPDATE STATUS VIEW -->
+        <div id="updateStatus" class="view-section" style="display: none;">
+          <h2 class="mb-4">Cập Nhật Trạng Thái Đơn Hàng</h2>
+          <input type="text" class="form-control mb-2" id="statusSearch"
+                 placeholder="Search Order ID or customer..." oninput="renderStatusCards()">
+          <div class="form-check form-switch mb-3">
+            <input class="form-check-input" type="checkbox" id="statusActiveOnly" checked onchange="renderStatusCards()">
+            <label class="form-check-label" for="statusActiveOnly">Hide Delivered and Cancelled</label>
+          </div>
+          <div id="statusCards" class="row g-3"></div>
+        </div>
+
+        <!-- CHECKER VIEW (NGƯỜI KIỂM HÀNG) -->
+        <div id="checker" class="view-section" style="display: none;">
+          <h2 class="mb-3">Kiểm Hàng</h2>
+          <div class="card shadow-sm mb-3">
+            <div class="card-body d-flex flex-wrap align-items-center gap-2">
+              <div id="chkInfo" class="me-auto">Đang tải...</div>
+              <button class="btn btn-outline-success" id="chkToggleBtn" onclick="toggleMyAvailability()" style="display:none"></button>
+              <button class="btn btn-outline-secondary" onclick="loadCheckerBoard()"><i class="bi bi-arrow-clockwise"></i> Làm mới</button>
+            </div>
+          </div>
+          <div id="chkTasks" class="row g-3"></div>
+        </div>
+
+        <!-- DANH SÁCH BỐC XẾP (ADMIN) -->
+        <div id="crew" class="view-section" style="display: none;">
+          <h2 class="mb-2">Danh Sách Bốc Xếp</h2>
+          <div class="mb-3" id="crewInfo"></div>
+          <p class="text-muted small mb-3">
+            Chọn loại xe, rồi chọn nhân viên bốc xếp lên / xuống. Khi in / in lại phiếu, hệ thống tự lấy
+            danh sách MỚI NHẤT của đúng loại xe của đơn, và gửi kèm email cho người kiểm hàng.
+          </p>
+          <div class="max-w-800 ms-0">
+            <div class="mb-3">
+              <label class="form-label fw-bold">Loại Xe</label>
+              <div id="crewVehicleTabs" class="d-flex flex-wrap gap-2"></div>
+            </div>
+            <div class="row g-3">
+              <div class="col-md-6">
+                <div class="card shadow-sm h-100">
+                  <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-arrow-up-circle text-success"></i> Bốc xếp LÊN (<span id="crewUpCount">0</span>)</span>
+                    <button type="button" class="btn btn-sm btn-link p-0" onclick="clearCrewGroup('up')">Bỏ chọn hết</button>
+                  </div>
+                  <div class="list-group list-group-flush crew-list" id="crewUpList"></div>
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="card shadow-sm h-100">
+                  <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-arrow-down-circle text-danger"></i> Bốc xếp XUỐNG (<span id="crewDownCount">0</span>)</span>
+                    <button type="button" class="btn btn-sm btn-link p-0" onclick="clearCrewGroup('down')">Bỏ chọn hết</button>
+                  </div>
+                  <div class="list-group list-group-flush crew-list" id="crewDownList"></div>
+                </div>
+              </div>
+              <div class="col-12">
+                <div class="input-group">
+                  <input type="text" class="form-control" id="crewNewStaff" maxlength="100"
+                         placeholder="Thêm nhân viên mới vào danh sách..."
+                         onkeydown="if (event.key === 'Enter') { event.preventDefault(); addCrewStaffUI(); }">
+                  <button class="btn btn-outline-primary" id="crewAddStaffBtn" onclick="addCrewStaffUI()">
+                    <i class="bi bi-person-plus"></i> Thêm</button>
+                </div>
+              </div>
+              <div class="col-12 text-end">
+                <button class="btn btn-outline-secondary me-2" onclick="loadCrew()"><i class="bi bi-arrow-clockwise"></i> Tải lại</button>
+                <button class="btn btn-primary" id="crewSaveBtn" onclick="saveCrew(this)"><i class="bi bi-save"></i> Lưu Danh Sách</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KG SẢN PHẨM (ADMIN) -->
+        <div id="productKg" class="view-section" style="display: none;">
+          <h2 class="mb-2">Khối Lượng Sản Phẩm</h2>
+          <p class="text-muted small mb-3">
+            Số kg cho 1 đơn vị tính. Phiếu in tính: Số kg = Số lượng × Kg/ĐVT.
+            Thay đổi chỉ áp dụng cho các đơn tạo SAU khi lưu.
+          </p>
+          <div class="card shadow-sm max-w-800 ms-0">
+            <div class="card-body">
+              <div class="d-flex gap-2 mb-3">
+                <input type="search" class="form-control" id="kgSearch" placeholder="Tìm sản phẩm..." oninput="renderProductKg()">
+                <button class="btn btn-primary text-nowrap" onclick="saveProductKgUI(this)"><i class="bi bi-save"></i> Lưu Thay Đổi</button>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                  <thead class="table-light">
+                    <tr><th>Sản phẩm</th><th class="text-center" style="width:80px">ĐVT</th><th style="width:120px">Kg/ĐVT</th></tr>
+                  </thead>
+                  <tbody id="kgTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Order Details Modal -->
+  <div class="modal fade" id="orderDetailsModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Chi Tiết Đơn Hàng: <span id="modalOrderId"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row mb-3">
+            <div class="col-md-6">
+              <strong>Customer:</strong> <span id="modCustomer"></span><br>
+              <strong>Address:</strong> <span id="modAddress"></span><br>
+              <strong>STT Ngày:</strong> <span id="modDailyNo"></span><br>
+              <strong>Người Kiểm Hàng:</strong> <span id="modChecker"></span>
+            </div>
+            <div class="col-md-6 text-end">
+              <strong>Ngày Giao:</strong> <span id="modDate"></span><br>
+              <strong>Phương Tiện:</strong> <span id="modVehicle"></span><br>
+              <strong>Trạng Thái:</strong> <span id="modStatusBadge"></span><br>
+              <span id="modPrintBox"></span>
+              <span id="modReassignBox"></span>
+            </div>
+          </div>
+
+          <div class="alert alert-info py-2 mb-3" id="modRemarksBox">
+            <!-- Chế độ xem -->
+            <div id="modRemarksView" class="d-flex align-items-start gap-2">
+              <div class="flex-grow-1">
+                <strong><i class="bi bi-chat-left-text"></i> Ghi Chú:</strong>
+                <span id="modRemarks" style="white-space: pre-wrap"></span>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" id="modRemarksEditBtn" onclick="editRemarks()">
+                <i class="bi bi-pencil"></i> Sửa</button>
+            </div>
+            <!-- Chế độ sửa -->
+            <div id="modRemarksEdit" style="display:none">
+              <label class="form-label fw-bold mb-1" for="modRemarksInput">Sửa Ghi Chú</label>
+              <textarea class="form-control mb-2" id="modRemarksInput" rows="3" maxlength="500"></textarea>
+              <div class="text-end">
+                <button type="button" class="btn btn-sm btn-secondary me-1" onclick="cancelEditRemarks()">Hủy</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="saveRemarks(this)">
+                  <i class="bi bi-check-lg"></i> Lưu</button>
+              </div>
+            </div>
+          </div>
+
+          <h6>Products</h6>
+          <table class="table table-bordered align-middle">
+            <thead class="table-light">
+              <tr><th>Product</th><th style="width:120px">Số Lượng</th></tr>
+            </thead>
+            <tbody id="modItemsBody"></tbody>
+          </table>
+
+          <hr>
+          <h6>Cập Nhật Trạng Thái</h6>
+          <div class="input-group mb-3">
+            <select class="form-select" id="modNewStatus"></select>
+            <input type="text" class="form-control" id="modStatusRemarks" placeholder="Remarks (optional)">
+            <button class="btn btn-primary" onclick="saveStatusUpdate()">Cập Nhật</button>
+          </div>
+
+          <h6>Lịch Sử Thay Đổi</h6>
+          <ul class="list-group list-group-flush" id="modHistoryList" style="max-height: 200px; overflow-y: auto;"></ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change Status Modal -->
+  <div class="modal fade" id="statusModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Thay Đổi Trạng Thái Đơn: <span id="stOrderId"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-3">
+            <strong id="stCustomer"></strong><br>
+            Trạng Thái Hiện Tại: <span id="stCurrent"></span>
+          </p>
+          <label class="form-label fw-bold">Trạng Thái Mới</label>
+          <div id="stOptions" class="d-grid gap-2 mb-3"></div>
+          <label class="form-label">Ghi Chú (Tùy Chọn)</label>
+          <input type="text" class="form-control" id="stRemarks">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
+          <button type="button" class="btn btn-primary" id="stSaveBtn" onclick="saveStatusChange()" disabled>Lưu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Màn hình chọn khách hàng / sản phẩm (toàn màn hình trên điện thoại) -->
+  <div class="modal fade" id="pickerModal" tabindex="-1">
+    <div class="modal-dialog modal-fullscreen-sm-down modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header gap-2">
+          <input type="search" class="form-control" id="pickerSearch" autocomplete="off"
+                 autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Gõ để tìm...">
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body p-0">
+          <div id="pickerList" class="list-group list-group-flush"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Vùng in phiếu (chỉ hiện khi in) — phải là con trực tiếp của <body> -->
+  <div id="printArea"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

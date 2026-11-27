@@ -1,0 +1,83 @@
+<style>
+  body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8f9fa; }
+  #wrapper { overflow-x: hidden; min-height: 100vh; }
+  #sidebar-wrapper { min-height: 100vh; width: 250px; transition: margin 0.25s ease-out; }
+  #sidebar-wrapper .sidebar-heading { padding: 0.875rem 1.25rem; font-size: 1.2rem; }
+  #page-content-wrapper { min-width: 100vw; }
+
+  @media (min-width: 768px) {
+    #sidebar-wrapper { margin-left: 0; }
+    #page-content-wrapper { min-width: 0; width: 100%; }
+  }
+
+  .toggled #sidebar-wrapper { margin-left: -250px; }
+
+  .max-w-800 { max-width: 900px; margin: auto; }
+  .status-badge { padding: 5px 10px; border-radius: 12px; font-size: 0.85rem; font-weight: bold; white-space: nowrap; }
+
+  /* Status Colors */
+  .status-Pending { background-color: #ffc107; color: #000; }
+  .status-Confirmed { background-color: #0dcaf0; color: #000; }
+  .status-Preparing { background-color: #fd7e14; color: #fff; }
+  .status-Ready { background-color: #6610f2; color: #fff; }
+  .status-Transit { background-color: #0d6efd; color: #fff; }
+  .status-Delivered { background-color: #198754; color: #fff; }
+  .status-Cancelled { background-color: #dc3545; color: #fff; }
+  .status-WaitPrint { background-color: #6610f2; color: #fff; }
+  .status-WaitLoad { background-color: #ffe08a; color: #000; }
+  .status-Loading { background-color: #fd7e14; color: #fff; }
+  .status-WaitInvoice { background-color: #20c997; color: #000; }
+
+  #itemsTable { table-layout: fixed; width: 100%; }
+  #itemsTable th, #itemsTable td { padding: 6px; }
+  #itemsTable .col-qty { width: 80px; }
+  #itemsTable .col-del { width: 50px; }
+
+  /* Ô chọn khách hàng / sản phẩm: readonly nhưng trông như ô nhập bình thường */
+  .picker-field[readonly] { background-color: #fff; cursor: pointer; }
+  #pickerSearch { font-size: 16px; } /* >=16px để iOS không tự phóng to */
+
+  .status-option { padding: 10px; text-align: left; }
+  .status-option.active { background-color: #0d6efd; border-color: #0d6efd; color: #fff; }
+
+  .kpi-card { cursor: pointer; border: 0; }
+
+  /* Bốc xếp: danh sách chọn nhân viên */
+  .crew-list { max-height: 360px; overflow-y: auto; }
+  .crew-list .list-group-item { cursor: pointer; padding: .65rem 1rem; }
+  .crew-list .list-group-item.checked { background: #e7f1ff; font-weight: 600; }
+
+  .daily-no { display: inline-block; min-width: 28px; padding: 2px 6px; border-radius: 6px;
+              background: #212529; color: #fff; font-size: .8rem; text-align: center; }
+  .task-no { font-size: 2.2rem; font-weight: 800; line-height: 1; }
+
+  /* ========== PHIẾU IN ========== */
+  #printArea { display: none; }
+
+  @media print {
+    @page { size: A5 portrait; margin: 8mm; }
+    body { background: #fff !important; }
+    body > *:not(#printArea) { display: none !important; }
+    #printArea { display: block !important; }
+  }
+
+  .slip { font-family: 'Times New Roman', serif; color: #000; font-size: 13px; }
+  .slip-head { display: flex; justify-content: space-between; align-items: flex-start; }
+  .slip-company { font-weight: bold; text-transform: uppercase; }
+  .slip-no { border: 2px solid #000; padding: 4px 10px; text-align: center; font-weight: bold; }
+  .slip-no span { display: block; font-size: 32px; line-height: 1; }
+  .slip-title { text-align: center; font-size: 20px; font-weight: bold; margin: 8px 0 2px; }
+  .slip-sub { text-align: center; margin-bottom: 8px; }
+  .slip-reprint { text-align: center; font-style: italic; font-weight: bold; }
+  .slip-info { width: 100%; margin-bottom: 8px; }
+  .slip-info td { padding: 2px 0; vertical-align: top; }
+  .slip-info td:first-child { width: 110px; }
+  .slip-items { width: 100%; border-collapse: collapse; }
+  .slip-items th, .slip-items td { border: 1px solid #000; padding: 4px; }
+  .slip-items th { text-align: center; background: #eee; }
+  .slip-note { font-size: 11px; font-style: italic; margin-top: 4px; }
+  .kg-input.kg-changed { border-color: #fd7e14; background: #fff8ef; }
+  .slip-sign { display: flex; justify-content: space-between; margin-top: 14px; text-align: center; }
+  .slip-sign div { width: 33%; }
+  .slip-sign small { display: block; font-style: italic; margin-bottom: 50px; }
+</style>

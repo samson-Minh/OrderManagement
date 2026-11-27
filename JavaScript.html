@@ -1,0 +1,1022 @@
+<script>
+  let appData = { customers: [], products: [], vehicles: [], statuses: [], orders: [], cfg: {}, currentUser: '' };
+  let currentModalOrder = '';
+  let checkerBoard = null;
+
+  document.getElementById("menu-toggle").addEventListener("click", e => {
+    e.preventDefault();
+    document.getElementById("wrapper").classList.toggle("toggled");
+  });
+
+  function showView(viewId) {
+    document.querySelectorAll('.view-section').forEach(el => el.style.display = 'none');
+    document.getElementById(viewId).style.display = 'block';
+    document.querySelectorAll('#sidebar-wrapper .list-group-item').forEach(el => {
+      el.classList.toggle('active', el.dataset.view === viewId);
+    });
+    if (viewId === 'dashboard' || viewId === 'updateStatus') loadOrders();
+    if (viewId === 'checker') loadCheckerBoard();
+    if (viewId === 'crew') loadCrew();
+    if (viewId === 'productKg') renderProductKg();
+  }
+
+  // ================= KHỞI TẠO =================
+  window.onload = function() {
+    google.script.run.withSuccessHandler(data => {
+      appData = {...appData, ...data};
+      document.getElementById('user-info').textContent = appData.currentUser || '';
+      // Menu chỉ dành cho Admin (server vẫn kiểm tra quyền khi lưu)
+      document.querySelectorAll('.admin-only').forEach(el => el.style.display = appData.isAdmin ? '' : 'none');
+      populateDropdowns();
+      addProductRow();
+      updateVehicleHint();
+      setDefaultDeliveryDate();
+      showView(window.INITIAL_VIEW || 'dashboard');
+    }).withFailureHandler(err => {
+      // Hay gặp trên điện thoại khi Chrome đăng nhập NHIỀU tài khoản Google cùng lúc
+      alert('Không tải được dữ liệu (khách hàng, sản phẩm...):\n' + err.message +
+            '\n\nNếu Chrome đang đăng nhập nhiều tài khoản Google, hãy mở link bằng tab ẩn danh ' +
+            'hoặc đăng xuất bớt tài khoản rồi thử lại.');
+    }).getInitialData();
+  };
+
+  // ================= Ô TÌM KIẾM GỢI Ý (thay cho <datalist>, chạy được trên mobile) =================
+  /** Bỏ dấu tiếng Việt + chữ thường, để gõ "dat trong" vẫn ra "Đất trồng" */
+  function normVN(s) {
+    return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  }
+
+  let acCustomers = [];
+  let acProducts = [];
+
+  // ---------- Màn hình chọn (picker): chạm vào ô -> mở modal có ô tìm kiếm + danh sách ----------
+  let picker = { options: [], onPick: null };
+
+  /**
+   * options: [{label, sub, key}] — label điền vào ô, sub là dòng phụ, key là chuỗi tìm (đã normVN).
+   * Mọi từ gõ vào đều phải có trong key (không cần dấu, không cần đúng thứ tự).
+   */
+  function openPicker(placeholder, options, onPick) {
+    picker = { options: options, onPick: onPick };
+    const s = document.getElementById('pickerSearch');
+    s.value = '';
+    s.placeholder = placeholder;
+    renderPicker();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('pickerModal')).show();
+  }
+
+  function renderPicker() {
+    const q = document.getElementById('pickerSearch').value.trim();
+    const words = normVN(q).split(/\s+/).filter(Boolean);
+    const hits = picker.options.filter(o => words.every(w => o.key.includes(w))).slice(0, 50);
+
+    let html = hits.map((o, i) => `
+      <button type="button" class="list-group-item list-group-item-action py-3" data-i="${i}">
+        <div class="fw-semibold">${esc(o.label)}</div>
+        ${o.sub ? `<small class="text-muted">${esc(o.sub)}</small>` : ''}
+      </button>`).join('');
+    if (!picker.options.length) {
+      html = '<div class="p-3 text-danger">Danh sách trống — không tải được dữ liệu từ sheet.</div>';
+    } else if (!hits.length) {
+      html = '<div class="p-3 text-muted">Không tìm thấy.</div>';
+    }
+    if (q) {
+      html += `<button type="button" class="list-group-item list-group-item-action py-3 text-primary" data-free="1">
+                 <i class="bi bi-pencil"></i> Dùng đúng chữ đã gõ: "${esc(q)}"</button>`;
+    }
+
+    const list = document.getElementById('pickerList');
+    list.innerHTML = html;
+    list.querySelectorAll('button').forEach(b => {
+      b.onclick = () => {
+        const o = b.dataset.free ? { label: q } : hits[Number(b.dataset.i)];
+        bootstrap.Modal.getInstance(document.getElementById('pickerModal')).hide();
+        if (picker.onPick) picker.onPick(o);
+      };
+    });
+  }
+
+  (function initPicker() {
+    const s = document.getElementById('pickerSearch');
+    // Bắt nhiều sự kiện vì bàn phím tiếng Việt trên Android (Telex/VNI) có thể không bắn 'input' đều đặn
+    ['input', 'keyup', 'compositionend', 'change'].forEach(ev => s.addEventListener(ev, renderPicker));
+    document.getElementById('pickerModal').addEventListener('shown.bs.modal', () => s.focus());
+  })();
+
+  function pickCustomer() {
+    openPicker(`Tìm khách hàng (${acCustomers.length})...`, acCustomers, o => {
+      document.getElementById('customerSearch').value = o.label;
+      populateCustomerDetails();
+    });
+  }
+
+  function pickProduct(input) {
+    openPicker(`Tìm sản phẩm (${acProducts.length})...`, acProducts, o => {
+      input.value = o.label;
+      showProductInfo(input);
+    });
+  }
+
+  function populateDropdowns() {
+    acCustomers = appData.customers.map(c => {
+      const label = `${c.code} - ${c.name}`;
+      return { label, sub: [c.phone, c.address].filter(Boolean).join(' · '),
+               key: normVN(`${label} ${c.phone || ''}`) };
+    });
+    acProducts = appData.products.map(p => {
+      const label = `${p.code} - ${p.name}`;
+      return { label, sub: [p.desc, p.unit].filter(Boolean).join(' · '),
+               key: normVN(`${label} ${p.desc || ''}`) };
+    });
+
+    const vehSel = document.getElementById('vehicleType');
+    appData.vehicles.forEach(v => vehSel.add(new Option(v, v)));
+
+    const filterStat = document.getElementById('filterStatus');
+    const modStat = document.getElementById('modNewStatus');
+    appData.statuses.forEach(s => {
+      filterStat.add(new Option(s, s));
+      modStat.add(new Option(s, s));
+    });
+  }
+
+  function isPrintVehicle(v) {
+    return (appData.cfg.printVehicles || []).includes(String(v || '').trim().toUpperCase());
+  }
+
+  function updateVehicleHint() {
+    const v = document.getElementById('vehicleType').value;
+    document.getElementById('vehicleHint').innerHTML = isPrintVehicle(v)
+      ? '<i class="bi bi-printer"></i> Cần in phiếu xuất hàng, sau khi in sẽ giao cho người kiểm hàng'
+      : '';
+  }
+
+  function populateCustomerDetails() {
+    const val = document.getElementById('customerSearch').value;
+    const match = appData.customers.find(c => `${c.code} - ${c.name}` === val);
+    if (match) document.getElementById('deliveryAddress').value = match.address || '';
+  }
+
+  function addProductRow() {
+    const tbody = document.getElementById('itemsTableBody');
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>
+        <input type="text" class="form-control item-product picker-field" readonly
+               placeholder="Chạm để chọn sản phẩm..." onclick="pickProduct(this)">
+        <div class="item-info small text-muted mt-1"></div>
+      </td>
+      <td>
+        <input type="number" class="form-control item-qty text-center px-1" min="1" max="9999" required
+               oninput="if (this.value.length > 4) this.value = this.value.slice(0, 4)">
+      </td>
+      <td class="text-center">
+        <button type="button" class="btn btn-sm btn-danger" title="Remove"
+                onclick="this.closest('tr').remove()"><i class="bi bi-trash"></i></button>
+      </td>`;
+    tbody.appendChild(tr);
+  }
+
+  function showProductInfo(input) {
+    const info = input.closest('td').querySelector('.item-info');
+    const p = appData.products.find(p => `${p.code} - ${p.name}` === input.value);
+    info.textContent = p ? [p.desc, p.unit && `ĐVT: ${p.unit}`,
+      p.kg != null && `${fmtKg(p.kg)} kg/${p.unit || 'ĐVT'}`].filter(Boolean).join(' · ') : '';
+  }
+
+  /** Ngày giao mặc định = hôm nay (theo giờ máy người dùng, không dùng toISOString vì lệch múi giờ UTC) */
+  function setDefaultDeliveryDate() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    document.getElementById('deliveryDate').value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function resetOrderForm() {
+    document.getElementById('orderForm').reset();
+    document.getElementById('itemsTableBody').innerHTML = '';
+    addProductRow();
+    updateVehicleHint();
+    setDefaultDeliveryDate();
+  }
+
+  /** Thiết bị cảm ứng (điện thoại / máy tính bảng): màn hình chạm, không có chuột */
+  function isMobile() {
+    return window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(pointer: fine)').matches;
+  }
+
+  // ================= ĐẶT HÀNG =================
+  function submitOrderForm() {
+    const rows = document.querySelectorAll('#itemsTableBody tr');
+    if (rows.length === 0) { alert('Vui lòng thêm ít nhất 1 sản phẩm'); return; }
+    // Ô chọn là readonly nên trình duyệt không kiểm tra "required" -> kiểm tra tay
+    if (!document.getElementById('customerSearch').value.trim()) { alert('Vui lòng chọn khách hàng'); return; }
+    if (Array.from(rows).some(tr => !tr.querySelector('.item-product').value.trim())) {
+      alert('Vui lòng chọn sản phẩm cho tất cả các dòng'); return;
+    }
+
+    const btn = document.getElementById('btnSubmitOrder');
+    const resetBtn = () => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-save"></i> Đặt Hàng'; };
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang gửi...';
+
+    const customerInput = document.getElementById('customerSearch').value.split(' - ');
+    const items = Array.from(rows).map(tr => {
+      const prodStr = tr.querySelector('.item-product').value.split(' - ');
+      return {
+        productCode: prodStr[0] || 'Unknown',
+        productName: prodStr[1] || prodStr[0],
+        quantity: tr.querySelector('.item-qty').value
+      };
+    });
+
+    const orderData = {
+      customerName: customerInput[1] || customerInput[0],
+      deliveryAddress: document.getElementById('deliveryAddress').value,
+      deliveryDate: document.getElementById('deliveryDate').value,
+      vehicleType: document.getElementById('vehicleType').value,
+      remarks: document.getElementById('orderRemarks').value,
+      items: items
+    };
+
+    google.script.run
+      .withSuccessHandler(res => {
+        resetBtn();
+        if (!res.success) { alert('Lỗi: ' + res.error); return; }
+
+        resetOrderForm();
+        showView('dashboard');
+        if (res.needPrint && isMobile()) {
+          // Điện thoại: không hỏi in, phiếu sẽ được in sau bằng nút "In Phiếu" ở danh sách đơn
+          alert(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.\nĐơn đang chờ in phiếu xuất hàng.`);
+        } else if (res.needPrint) {
+          // Máy tính: hỏi in ngay; nếu không, có thể bấm "In Phiếu" ở danh sách đơn sau
+          if (confirm(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.\nIn phiếu xuất hàng ngay?`)) {
+            printSlip(res.orderId, null, true);
+          }
+        } else {
+          alert(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.`);
+        }
+      })
+      .withFailureHandler(err => { resetBtn(); alert('Lỗi: ' + err.message); })
+      .submitOrder(orderData);
+  }
+
+  // ================= IN PHIẾU =================
+  function fmtDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return isNaN(d) ? esc(iso) : d.toLocaleDateString('vi-VN');
+  }
+  function fmtDateTime(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleString('vi-VN');
+  }
+
+  /** 1234.5 -> "1.234,5" (kiểu Việt Nam, tối đa 2 số lẻ) */
+  function fmtKg(v) {
+    return Number(v || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+  }
+
+  /** Chỉnh hàm này để khớp mẫu phiếu của công ty */
+  function buildSlipHtml(d) {
+    const total = d.items.reduce((s, i) => s + Number(i.qty || 0), 0);
+    // Kg từng dòng = SL x Kg/ĐVT (server đã tính sẵn ở it.kg). Dòng chưa khai báo kg -> "—"
+    const totalKg = d.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const missingKg = d.items.some(i => i.kg == null);
+    const rows = d.items.map((it, i) => `
+      <tr>
+        <td style="text-align:center">${i + 1}</td>
+        <td>${esc(it.name)}</td>
+        <td style="text-align:center">${esc(it.unit)}</td>
+        <td style="text-align:right"><b>${esc(it.qty)}</b></td>
+        <td style="text-align:right">${it.kg != null ? fmtKg(it.kg) : '—'}</td>
+      </tr>`).join('');
+    const crewRows = (d.crewUp || d.crewDown) ? `
+          <tr><td>Bốc xếp lên:</td><td>${esc(d.crewUp || '—')}</td></tr>
+          <tr><td>Bốc xếp xuống:</td><td>${esc(d.crewDown || '—')}</td></tr>` : '';
+
+    return `
+      <div class="slip">
+        <div class="slip-head">
+          <div>
+            <div class="slip-company">${esc(d.companyName)}</div>
+            <div>Người lập: ${esc(d.createdBy)}</div>
+          </div>
+          <div class="slip-no">STT<span>${esc(d.dailyNo)}</span></div>
+        </div>
+        <div class="slip-title">PHIẾU ĐẶT HÀNG</div>
+        <div class="slip-sub">Số: <b>${esc(d.orderId)}</b> &nbsp;—&nbsp; ${fmtDateTime(d.createdDate)}</div>
+        ${d.printCount > 1 ? `<div class="slip-reprint">(BẢN IN LẠI - lần ${d.printCount})</div>` : ''}
+        <table class="slip-info">
+          <tr><td>Khách hàng:</td><td><b>${esc(d.customerName)}</b></td></tr>
+          <tr><td>Địa chỉ giao:</td><td>${esc(d.deliveryAddress)}</td></tr>
+          <tr><td>Ngày giao:</td><td>${fmtDate(d.deliveryDate)}</td></tr>
+          <tr><td>Loại xe:</td><td>${esc(d.vehicleType)}</td></tr>
+          <tr><td>Người kiểm hàng:</td><td>${esc(d.checkerName || '(đang chờ phân công)')}</td></tr>
+          ${crewRows}
+          <tr><td>Ghi chú:</td><td>${esc(d.remarks)}</td></tr>
+        </table>
+        <table class="slip-items">
+          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th><th style="width:55px">SL</th><th style="width:75px">Số kg</th></tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr>
+            <td colspan="3" style="text-align:right"><b>Tổng cộng</b></td>
+            <td style="text-align:right"><b>${total}</b></td>
+            <td style="text-align:right"><b>${fmtKg(totalKg)}</b></td>
+          </tr></tfoot>
+        </table>
+        ${missingKg ? '<div class="slip-note">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</div>' : ''}
+        <div class="slip-sign">
+          <div><b>Người lập phiếu</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Người kiểm hàng</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Tài xế</b><small>(Ký, ghi rõ họ tên)</small></div>
+        </div>
+      </div>`;
+  }
+
+  function printOrderSlip(data) {
+    document.getElementById('printArea').innerHTML = buildSlipHtml(data);
+    setTimeout(() => window.print(), 150);
+  }
+
+  /**
+   * In / in lại phiếu. Lần in đầu của đơn "Chờ IN Phiếu Xuất Hàng" sẽ được server
+   * chuyển sang "Chờ Xếp Hàng Lên Xe" và giao người kiểm hàng.
+   */
+  function printSlip(orderId, btn, skipConfirm) {
+    const o = appData.orders.find(x => x.orderId === orderId);
+    const isFirst = o && o.status === appData.cfg.stNewXeKhach;
+    const label = isFirst ? 'In phiếu xuất hàng ' : (o && o.printCount > 0 ? 'In lại phiếu ' : 'In phiếu ');
+    if (!skipConfirm && !confirm(label + orderId + '?')) return;
+    if (btn) btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(res => {
+        if (btn) btn.disabled = false;
+        if (!res.success) { alert('Không in được: ' + res.error); return; }
+        printOrderSlip(res.printData);
+        if (res.firstPrint) {
+          const who = res.checker
+            ? `Đã giao cho người kiểm hàng: ${res.checker.name} (${res.checker.email}).`
+            : 'Hiện chưa có người kiểm hàng rảnh — đơn đã vào hàng chờ, sẽ tự giao khi có người rảnh.';
+          setTimeout(() => alert(`Đơn ${orderId} chuyển sang "${appData.cfg.stWaitLoad}".\n${who}\nNếu máy in lỗi, bấm "In Lại" ở danh sách đơn.`), 500);
+          loadOrders();
+        } else if (o && !o.printCount) {
+          loadOrders(); // lần in đầu (XE_NHA...): nút đổi thành "In Lại"
+        }
+      })
+      .withFailureHandler(err => { if (btn) btn.disabled = false; alert('Lỗi: ' + err.message); })
+      .printOrder(orderId);
+  }
+
+  /** Nút in cho 1 đơn: "In Phiếu" (lần đầu) hoặc "In Lại" */
+  function printButton(o, cls) {
+    const id = esc(o.orderId);
+    if (o.status === appData.cfg.stNewXeKhach) {
+      return `<button class="btn btn-sm btn-primary ${cls || ''}" onclick="printSlip('${id}', this)">
+                <i class="bi bi-printer"></i> In Phiếu</button>`;
+    }
+    if (o.printCount > 0) {
+      return `<button class="btn btn-sm btn-outline-dark ${cls || ''}" onclick="printSlip('${id}', this)">
+                <i class="bi bi-printer"></i> In Lại</button>`;
+    }
+    // Loại xe khác (XE_NHA...): in phiếu được nhưng không đổi trạng thái
+    if (![appData.cfg.stDone, appData.cfg.stCancel].includes(o.status)) {
+      return `<button class="btn btn-sm btn-outline-primary ${cls || ''}" onclick="printSlip('${id}', this)">
+                <i class="bi bi-printer"></i> In Phiếu</button>`;
+    }
+    return '';
+  }
+
+  // ================= DASHBOARD =================
+  function loadOrders() {
+    document.getElementById('ordersTableBody').innerHTML = '<tr><td colspan="7" class="text-center">Loading...</td></tr>';
+    google.script.run.withSuccessHandler(data => {
+      appData.orders = data;
+      updateKPIs();
+      filterOrders();
+      renderStatusCards();
+    }).getOrders();
+  }
+
+  function updateKPIs() {
+    const cards = [{
+      label: 'Total Orders', filter: '', cls: 'bg-dark text-white',
+      count: appData.orders.length
+    }].concat(appData.statuses.map(s => ({
+      label: s, filter: s, cls: getBadgeClass(s),
+      count: appData.orders.filter(o => statusKey(o.status) === statusKey(s)).length
+    })));
+
+    const box = document.getElementById('kpiCards');
+    box.innerHTML = '';
+    cards.forEach(c => {
+      const col = document.createElement('div');
+      col.className = 'col-6 col-md-3';
+      col.innerHTML = `
+        <div class="card kpi-card p-3 h-100 ${c.cls}">
+          <div class="small fw-bold">${esc(c.label)}</div>
+          <div class="fs-2 fw-bold">${c.count}</div>
+        </div>`;
+      col.firstElementChild.onclick = () => {
+        document.getElementById('filterStatus').value = c.filter;
+        filterOrders();
+      };
+      box.appendChild(col);
+    });
+  }
+
+  function filterOrders() {
+    const search = document.getElementById('searchOrders').value.toLowerCase();
+    const status = document.getElementById('filterStatus').value;
+    const filtered = appData.orders.filter(o => {
+      const matchSearch = o.orderId.toLowerCase().includes(search) || o.customerName.toLowerCase().includes(search);
+      const matchStatus = status === "" || o.status === status;
+      return matchSearch && matchStatus;
+    });
+    renderTable(filtered);
+  }
+
+  const STATUS_KEY = {
+    'Chờ Điều Phối': 'Pending',
+    'Chờ IN Phiếu Xuất Hàng': 'WaitPrint',
+    'Chờ Xếp Hàng Lên Xe': 'WaitLoad',
+    'Đang Lên Hàng': 'Loading',
+    'Bốc Xếp Xong': 'WaitInvoice',
+    'Đã In Hóa Đơn': 'Delivered',
+    'Hủy': 'Cancelled'
+  };
+
+  function statusKey(status) {
+    const s = String(status).trim();
+    if (STATUS_KEY[s]) return STATUS_KEY[s];
+    if (s.includes('Transit')) return 'Transit';
+    if (s.includes('Ready')) return 'Ready';
+    return s.replace(/\s+/g, '');
+  }
+
+  function getBadgeClass(status) {
+    return 'status-' + statusKey(status);
+  }
+
+  function dailyNoBadge(o) {
+    return o.dailyNo ? ` <span class="daily-no" title="STT trong ngày">#${esc(o.dailyNo)}</span>` : '';
+  }
+
+  function renderTable(data) {
+    const tbody = document.getElementById('ordersTableBody');
+    tbody.innerHTML = '';
+    if (data.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center">No orders found.</td></tr>';
+      return;
+    }
+    data.forEach(o => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><strong>${esc(o.orderId)}</strong>${dailyNoBadge(o)}</td>
+        <td>${new Date(o.createdDate).toLocaleDateString('vi-VN')}</td>
+        <td>${esc(o.customerName)}</td>
+        <td><small>${esc(o.productSummary)}</small></td>
+        <td>${esc(o.vehicleType)}</td>
+        <td><span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span></td>
+        <td class="text-nowrap">
+          <button class="btn btn-sm btn-outline-primary" onclick="openOrderDetails('${esc(o.orderId)}')">View</button>
+          ${printButton(o)}
+        </td>`;
+      tbody.appendChild(tr);
+    });
+  }
+
+  function openOrderDetails(orderId) {
+    const order = appData.orders.find(o => o.orderId === orderId);
+    if (!order) return;
+
+    currentModalOrder = orderId;
+    document.getElementById('modalOrderId').innerText = orderId;
+    document.getElementById('modCustomer').innerText = order.customerName;
+    document.getElementById('modAddress').innerText = order.deliveryAddress;
+    document.getElementById('modVehicle').innerText = order.vehicleType;
+    document.getElementById('modDailyNo').innerText = order.dailyNo || '-';
+    document.getElementById('modChecker').innerText = order.checker || '-';
+    showModalRemarks(order.remarks);
+    document.getElementById('modPrintBox').innerHTML = printButton(order, 'mt-2');
+    const canReassign = appData.isAdmin &&
+      [appData.cfg.stWaitLoad, appData.cfg.stLoading].includes(order.status);
+    document.getElementById('modReassignBox').innerHTML = canReassign
+      ? `<button class="btn btn-sm btn-outline-danger mt-2" onclick="reassignOrderUI('${esc(orderId)}', this)">
+           <i class="bi bi-person-x"></i> Giao lại</button>`
+      : '';
+    document.getElementById('modStatusBadge').innerHTML =
+      `<span class="status-badge ${getBadgeClass(order.status)}">${esc(order.status)}</span>`;
+    document.getElementById('modDate').innerText = fmtDate(order.deliveryDate);
+    document.getElementById('modItemsBody').innerHTML =
+      order.items.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.qty)}</td></tr>`).join('');
+
+    document.getElementById('modNewStatus').value = order.status;
+    document.getElementById('modStatusRemarks').value = '';
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('orderDetailsModal')).show();
+    loadModalHistory(orderId);
+  }
+
+  // ---------- Ghi chú đơn hàng (sheet Orders, cột G): xem + sửa ----------
+  function showModalRemarks(remarks) {
+    const r = String(remarks || '').trim();
+    const view = document.getElementById('modRemarks');
+    view.textContent = r || '(Không có ghi chú)';
+    view.classList.toggle('text-muted', !r);
+    // Đơn đã đóng (Đã In Hóa Đơn / Hủy) -> không cho sửa ghi chú
+    const o = appData.orders.find(x => x.orderId === currentModalOrder) || {};
+    const closed = [appData.cfg.stDone, appData.cfg.stCancel].includes(o.status);
+    document.getElementById('modRemarksEditBtn').style.display = closed ? 'none' : '';
+    document.getElementById('modRemarksView').style.display = 'flex';
+    document.getElementById('modRemarksEdit').style.display = 'none';
+  }
+
+  function editRemarks() {
+    const o = appData.orders.find(x => x.orderId === currentModalOrder) || {};
+    document.getElementById('modRemarksInput').value = o.remarks || '';
+    document.getElementById('modRemarksView').style.display = 'none';
+    document.getElementById('modRemarksEdit').style.display = 'block';
+    document.getElementById('modRemarksInput').focus();
+  }
+
+  function cancelEditRemarks() {
+    const o = appData.orders.find(x => x.orderId === currentModalOrder) || {};
+    showModalRemarks(o.remarks);
+  }
+
+  function saveRemarks(btn) {
+    const orderId = currentModalOrder;
+    const text = document.getElementById('modRemarksInput').value.trim();
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang lưu...';
+    const done = () => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-check-lg"></i> Lưu'; };
+    google.script.run
+      .withSuccessHandler(res => {
+        done();
+        if (!res.success) { alert('Không lưu được ghi chú: ' + res.error); return; }
+        const o = appData.orders.find(x => x.orderId === orderId);
+        if (o) o.remarks = res.remarks;
+        if (currentModalOrder === orderId) { showModalRemarks(res.remarks); loadModalHistory(orderId); }
+        filterOrders();
+      })
+      .withFailureHandler(err => { done(); alert('Lỗi: ' + err.message); })
+      .updateOrderRemarks(orderId, text);
+  }
+
+  function loadModalHistory(orderId) {
+    document.getElementById('modHistoryList').innerHTML = '<li class="list-group-item text-center">Loading history...</li>';
+    google.script.run.withSuccessHandler(history => {
+      document.getElementById('modHistoryList').innerHTML = history.map(h => `
+        <li class="list-group-item">
+          <div class="d-flex justify-content-between">
+            <strong>${esc(h.oldStatus)} &rarr; ${esc(h.newStatus)}</strong>
+            <small class="text-muted">${new Date(h.date).toLocaleString('vi-VN')}</small>
+          </div>
+          <small class="text-muted">By: ${esc(h.user)} | ${esc(h.remarks)}</small>
+        </li>`).join('');
+    }).getOrderHistory(orderId);
+  }
+
+  /** ADMIN: giao lại đơn cho người kiểm khác */
+  function reassignOrderUI(orderId, btn) {
+    const o = appData.orders.find(x => x.orderId === orderId) || {};
+    const old = o.checker || '(chưa có)';
+    if (!confirm(`Giao lại đơn ${orderId}?\nNgười kiểm hiện tại: ${old}\nĐơn sẽ quay về "${appData.cfg.stWaitLoad}" và giao cho người rảnh khác.`)) return;
+    const setOldOff = !!o.checker &&
+      confirm(`Chuyển ${o.checker} sang Off (vắng mặt) để không nhận đơn mới?\nOK = Off · Cancel = vẫn để làm việc`);
+    btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(res => {
+        btn.disabled = false;
+        if (!res.success) { alert('Không giao lại được: ' + res.error); return; }
+        alert(res.checker
+          ? `Đã giao lại cho: ${res.checker.name} (${res.checker.email}).`
+          : 'Hiện chưa có người kiểm rảnh — đơn nằm trong hàng chờ, sẽ tự giao khi có người rảnh.');
+        bootstrap.Modal.getInstance(document.getElementById('orderDetailsModal')).hide();
+        loadOrders();
+      })
+      .withFailureHandler(err => { btn.disabled = false; alert('Lỗi: ' + err.message); })
+      .reassignOrder(orderId, setOldOff);
+  }
+
+  function saveStatusUpdate() {
+    const newStatus = document.getElementById('modNewStatus').value;
+    const remarks = document.getElementById('modStatusRemarks').value;
+    if (newStatus === appData.cfg.stCancel && !confirm("Bạn Có Chắc Muốn Hủy Đơn?")) return;
+
+    google.script.run.withSuccessHandler(res => {
+      if (res.success) {
+        bootstrap.Modal.getInstance(document.getElementById('orderDetailsModal')).hide();
+        loadOrders();
+      } else {
+        alert("Failed to update: " + res.error);
+      }
+    }).updateOrderStatus(currentModalOrder, newStatus, remarks);
+  }
+
+  // ================= CẬP NHẬT TRẠNG THÁI =================
+  let statusTarget = { orderId: '', newStatus: '' };
+
+  function esc(v) {
+    const d = document.createElement('div');
+    d.textContent = v == null ? '' : v;
+    return d.innerHTML;
+  }
+
+  function renderStatusCards() {
+    const box = document.getElementById('statusCards');
+    const search = document.getElementById('statusSearch').value.toLowerCase();
+    const activeOnly = document.getElementById('statusActiveOnly').checked;
+
+    const list = appData.orders.filter(o => {
+      const hit = o.orderId.toLowerCase().includes(search) ||
+                  String(o.customerName).toLowerCase().includes(search);
+      const active = ![appData.cfg.stDone, appData.cfg.stCancel].includes(o.status);
+      return hit && (!activeOnly || active);
+    });
+
+    if (list.length === 0) {
+      box.innerHTML = '<div class="col-12 text-center text-muted py-4">Ko Tìm Thấy Đơn.</div>';
+      return;
+    }
+
+    box.innerHTML = list.map(o => `
+      <div class="col-12 col-md-6 col-xl-4">
+        <div class="card shadow-sm h-100">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-2">
+              <strong>${esc(o.orderId)}${dailyNoBadge(o)}</strong>
+              <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span>
+            </div>
+            <div>${esc(o.customerName)}</div>
+            <small class="text-muted d-block mb-3">${esc(o.productSummary)}</small>
+            <button class="btn btn-primary w-100" onclick="openStatusModal('${esc(o.orderId)}')">
+              <i class="bi bi-arrow-repeat"></i> Thay Đổi Trạng Thái Đơn
+            </button>
+          </div>
+        </div>
+      </div>`).join('');
+  }
+
+  function openStatusModal(orderId) {
+    const order = appData.orders.find(o => o.orderId === orderId);
+    if (!order) return;
+
+    statusTarget = { orderId: orderId, newStatus: '' };
+    document.getElementById('stOrderId').innerText = orderId;
+    document.getElementById('stCustomer').innerText = order.customerName;
+    document.getElementById('stCurrent').innerHTML =
+      `<span class="status-badge ${getBadgeClass(order.status)}">${esc(order.status)}</span>`;
+    document.getElementById('stRemarks').value = '';
+    document.getElementById('stSaveBtn').disabled = true;
+
+    const box = document.getElementById('stOptions');
+    box.innerHTML = '';
+    appData.statuses.filter(s => s !== order.status).forEach(s => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-outline-secondary status-option';
+      b.textContent = s;
+      b.onclick = () => {
+        box.querySelectorAll('.status-option').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        statusTarget.newStatus = s;
+        document.getElementById('stSaveBtn').disabled = false;
+      };
+      box.appendChild(b);
+    });
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('statusModal')).show();
+  }
+
+  function saveStatusChange() {
+    const orderId = statusTarget.orderId;
+    const newStatus = statusTarget.newStatus;
+    if (!newStatus) return;
+    if (newStatus === appData.cfg.stCancel && !confirm('Bạn Có Chắc Muốn Hủy Đơn Hàng?')) return;
+
+    const btn = document.getElementById('stSaveBtn');
+    btn.disabled = true;
+    btn.textContent = 'Đang lưu...';
+
+    google.script.run
+      .withSuccessHandler(res => {
+        btn.textContent = 'Lưu';
+        if (res.success) {
+          bootstrap.Modal.getInstance(document.getElementById('statusModal')).hide();
+          loadOrders();
+        } else {
+          btn.disabled = false;
+          alert('Failed to update: ' + res.error);
+        }
+      })
+      .withFailureHandler(err => {
+        btn.textContent = 'Lưu';
+        btn.disabled = false;
+        alert('Failed to update: ' + err.message);
+      })
+      .updateOrderStatus(orderId, newStatus, document.getElementById('stRemarks').value);
+  }
+
+  // ================= KIỂM HÀNG =================
+  function loadCheckerBoard() {
+    document.getElementById('chkTasks').innerHTML =
+      '<div class="col-12 text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Đang tải...</div>';
+    google.script.run
+      .withSuccessHandler(b => { checkerBoard = b; renderCheckerBoard(); })
+      .withFailureHandler(err => {
+        document.getElementById('chkTasks').innerHTML = `<div class="col-12 text-danger">${esc(err.message)}</div>`;
+      })
+      .getCheckerBoard();
+  }
+
+  function renderCheckerBoard() {
+    const b = checkerBoard;
+    const info = document.getElementById('chkInfo');
+    const toggle = document.getElementById('chkToggleBtn');
+    const box = document.getElementById('chkTasks');
+
+    if (!b.me) {
+      info.innerHTML = '<span class="text-danger">Không xác định được email đăng nhập. Kiểm tra cách deploy Web App.</span>';
+      toggle.style.display = 'none'; box.innerHTML = ''; return;
+    }
+    if (!b.isChecker) {
+      info.innerHTML = `<span class="text-danger">Email <b>${esc(b.me)}</b> chưa có trong sheet Checkers.</span>`;
+      toggle.style.display = 'none'; box.innerHTML = ''; return;
+    }
+
+    // off: tự đánh dấu; busy: đang giữ đơn (tính từ Orders)
+    const badge = b.off
+      ? '<span class="badge bg-secondary">Off — không nhận đơn mới</span>'
+      : b.busy
+        ? '<span class="badge bg-warning text-dark">Đang kiểm đơn</span>'
+        : '<span class="badge bg-success">Rảnh — sẽ được giao đơn tiếp theo</span>';
+    info.innerHTML = `Xin chào <b>${esc(b.name)}</b> <small class="text-muted">(${esc(b.me)})</small> — ${badge}`;
+
+    toggle.style.display = 'inline-block';
+    toggle.disabled = false;
+    if (b.off) {
+      toggle.className = 'btn btn-success'; toggle.textContent = 'Làm việc lại';
+    } else {
+      toggle.className = 'btn btn-outline-secondary'; toggle.textContent = 'Đánh dấu Off';
+    }
+
+    if (b.tasks.length === 0) {
+      box.innerHTML = '<div class="col-12 text-center text-muted py-4">Bạn chưa có đơn cần kiểm.</div>';
+      return;
+    }
+
+    box.innerHTML = b.tasks.map(o => {
+      const id = esc(o.orderId);
+      const action = o.status === appData.cfg.stWaitLoad
+        ? `<button class="btn btn-warning w-100 btn-lg" onclick="checkerAction('startLoading','${id}',this)">
+             <i class="bi bi-clipboard-check"></i> Kiểm Hàng</button>`
+        : `<button class="btn btn-success w-100 btn-lg" onclick="checkerAction('finishLoading','${id}',this)">
+             <i class="bi bi-truck"></i> Đã Bốc Xếp Xong</button>`;
+      const items = o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span><b>${esc(i.qty)}</b></li>`).join('');
+      return `
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="card shadow-sm h-100">
+            <div class="card-body">
+              <div class="d-flex justify-content-between align-items-start mb-2">
+                <div><div class="text-muted small">STT</div><div class="task-no">${esc(o.dailyNo)}</div></div>
+                <div class="text-end">
+                  <strong>${id}</strong><br>
+                  <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span>
+                </div>
+              </div>
+              <div class="fw-bold">${esc(o.customerName)}</div>
+              <small class="text-muted d-block">${esc(o.deliveryAddress)}</small>
+              <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)}</small>
+              ${o.remarks ? `<div class="alert alert-info py-1 px-2 small mb-2">${esc(o.remarks)}</div>` : ''}
+              <ul class="list-unstyled small border-top pt-2 mb-3">${items}</ul>
+              ${action}
+              <button class="btn btn-link btn-sm w-100 mt-1" onclick="printSlip('${id}', this)">
+                <i class="bi bi-printer"></i> In lại phiếu</button>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function checkerAction(action, orderId, btn) {
+    if (action === 'finishLoading' &&
+        !confirm(`Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho đơn ${orderId}?`)) return;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang xử lý...';
+    google.script.run
+      .withSuccessHandler(res => {
+        if (!res.success) alert(res.error);
+        loadCheckerBoard();
+      })
+      .withFailureHandler(err => { alert('Lỗi: ' + err.message); loadCheckerBoard(); })
+      [action](orderId);
+  }
+
+  function toggleMyAvailability() {
+    const goAvailable = checkerBoard.off;
+    if (!goAvailable) {
+      const msg = checkerBoard.busy
+        ? 'Đánh dấu Off? Bạn vẫn phải hoàn tất đơn đang kiểm, nhưng sẽ không được giao đơn mới.'
+        : 'Đánh dấu Off? Bạn sẽ không được giao đơn mới.';
+      if (!confirm(msg)) return;
+    }
+    const btn = document.getElementById('chkToggleBtn');
+    btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(res => {
+        if (!res.success) alert(res.error);
+        loadCheckerBoard();
+      })
+      .withFailureHandler(err => { alert('Lỗi: ' + err.message); loadCheckerBoard(); })
+      .setMyAvailability(goAvailable);
+  }
+
+  // ================= DANH SÁCH BỐC XẾP (Admin) =================
+  function isToday(iso) {
+    const d = new Date(iso), n = new Date();
+    return !isNaN(d) && d.toDateString() === n.toDateString();
+  }
+
+  // crewData: {vehicles:[], staff:[tên], crew:{vehicle:{up,down,legacy,updatedAt,updatedBy}}}
+  let crewData = null;
+  let crewVehicle = '';
+  let crewSel = { up: [], down: [] };   // lựa chọn đang sửa của loại xe crewVehicle
+  let crewDirty = false;
+
+  function loadCrew() {
+    if (crewDirty && !confirm('Bỏ các thay đổi chưa lưu?')) return;
+    const info = document.getElementById('crewInfo');
+    info.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang tải...';
+    google.script.run
+      .withSuccessHandler(d => {
+        crewData = d;
+        if (!d.vehicles.includes(crewVehicle)) crewVehicle = d.vehicles[0] || '';
+        selectCrewVehicle(crewVehicle, true);
+      })
+      .withFailureHandler(err => { info.innerHTML = `<span class="text-danger">${esc(err.message)}</span>`; })
+      .getCrewList();
+  }
+
+  function selectCrewVehicle(v, force) {
+    if (!force && v !== crewVehicle && crewDirty &&
+        !confirm(`Danh sách của ${crewVehicle} chưa lưu. Bỏ thay đổi và chuyển sang ${v}?`)) return;
+    crewVehicle = v;
+    const c = (crewData.crew || {})[v] || { up: [], down: [] };
+    crewSel = { up: c.up.slice(), down: c.down.slice() };
+    crewDirty = false;
+    renderCrew();
+  }
+
+  function renderCrew() {
+    const d = crewData;
+    const tabs = document.getElementById('crewVehicleTabs');
+    if (!d.vehicles.length) {
+      tabs.innerHTML = '<span class="text-danger">Chưa có loại xe (dòng Vehicle) trong sheet Settings.</span>';
+    } else {
+      tabs.innerHTML = d.vehicles.map(v => {
+        const c = d.crew[v] || { up: [], down: [] };
+        const active = v === crewVehicle;
+        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-outline-primary'}" data-v="${esc(v)}">
+                  <i class="bi bi-truck"></i> ${esc(v)}
+                  <span class="badge ${active ? 'bg-light text-primary' : 'bg-primary'} ms-1">${c.up.length}↑ ${c.down.length}↓</span>
+                </button>`;
+      }).join('');
+      tabs.querySelectorAll('button').forEach(b => b.onclick = () => selectCrewVehicle(b.dataset.v));
+    }
+
+    renderCrewGroup('up', 'crewUpList', 'crewUpCount');
+    renderCrewGroup('down', 'crewDownList', 'crewDownCount');
+
+    const c = d.crew[crewVehicle] || {};
+    const info = document.getElementById('crewInfo');
+    let html = '';
+    if (!crewVehicle) html = '';
+    else if (!c.updatedAt) html = `<span class="text-warning">${esc(crewVehicle)}: chưa cập nhật lần nào.</span>`;
+    else if (isToday(c.updatedAt)) html = `<span class="text-success"><i class="bi bi-check-circle"></i> ${esc(crewVehicle)}:
+        đã cập nhật hôm nay lúc ${fmtDateTime(c.updatedAt)} bởi ${esc(c.updatedBy)}</span>`;
+    else html = `<span class="text-danger"><i class="bi bi-exclamation-triangle"></i> ${esc(crewVehicle)}: chưa cập nhật hôm nay
+        — lần cuối: ${fmtDateTime(c.updatedAt)} bởi ${esc(c.updatedBy)}</span>`;
+    if (c.legacy) html += '<br><small class="text-muted">Đang dùng danh sách chung cũ (chưa phân riêng cho loại xe này).</small>';
+    if (crewDirty) html += '<br><span class="badge bg-warning text-dark">Có thay đổi chưa lưu</span>';
+    info.innerHTML = html;
+  }
+
+  function renderCrewGroup(group, listId, countId) {
+    const sel = crewSel[group];
+    // Nhân viên trong danh sách + tên đã chọn nhưng không còn trong danh sách nhân viên
+    const names = crewData.staff.concat(sel.filter(n => !crewData.staff.includes(n)));
+    const list = document.getElementById(listId);
+    list.innerHTML = names.length ? names.map((n, i) => {
+      const on = sel.includes(n);
+      return `<label class="list-group-item d-flex align-items-center gap-2 ${on ? 'checked' : ''}">
+                <input class="form-check-input m-0" type="checkbox" data-i="${i}" ${on ? 'checked' : ''}>
+                <span>${esc(n)}</span>
+              </label>`;
+    }).join('') : '<div class="p-3 text-muted small">Chưa có nhân viên. Thêm nhân viên ở ô bên dưới.</div>';
+    list.querySelectorAll('input').forEach(cb => cb.onchange = () => {
+      const n = names[Number(cb.dataset.i)];
+      const arr = crewSel[group];
+      if (cb.checked && !arr.includes(n)) arr.push(n);
+      if (!cb.checked && arr.includes(n)) arr.splice(arr.indexOf(n), 1);
+      crewDirty = true;
+      renderCrew();
+    });
+    document.getElementById(countId).textContent = sel.length;
+  }
+
+  function clearCrewGroup(group) {
+    if (!crewSel[group].length) return;
+    crewSel[group] = [];
+    crewDirty = true;
+    renderCrew();
+  }
+
+  function addCrewStaffUI() {
+    const input = document.getElementById('crewNewStaff');
+    const name = input.value.trim();
+    if (!name) return;
+    const btn = document.getElementById('crewAddStaffBtn');
+    btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(res => {
+        btn.disabled = false;
+        if (!res.success) { alert(res.error); return; }
+        crewData.staff = res.staff;
+        input.value = '';
+        renderCrew();
+      })
+      .withFailureHandler(err => { btn.disabled = false; alert('Lỗi: ' + err.message); })
+      .addCrewStaff(name);
+  }
+
+  function saveCrew(btn) {
+    if (!crewVehicle) { alert('Chưa chọn loại xe'); return; }
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang lưu...';
+    const done = () => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-save"></i> Lưu Danh Sách'; };
+    google.script.run
+      .withSuccessHandler(res => {
+        done();
+        if (!res.success) { alert('Không lưu được: ' + res.error); return; }
+        crewData.crew[res.vehicle] = { up: res.up, down: res.down, legacy: false,
+                                       updatedAt: res.updatedAt, updatedBy: res.updatedBy };
+        // Loại xe khác đang dùng danh sách chung cũ đã được server tách thành danh sách riêng
+        Object.keys(crewData.crew).forEach(v => { crewData.crew[v].legacy = false; });
+        crewDirty = false;
+        selectCrewVehicle(res.vehicle, true);
+        alert(`Đã lưu danh sách bốc xếp cho ${res.vehicle}. Các phiếu in ${res.vehicle} từ bây giờ sẽ dùng danh sách này.`);
+      })
+      .withFailureHandler(err => { done(); alert('Lỗi: ' + err.message); })
+      .saveCrewList(crewVehicle, crewSel.up, crewSel.down);
+  }
+
+  // ================= KG SẢN PHẨM (Admin) =================
+  function renderProductKg() {
+    const q = normVN(document.getElementById('kgSearch').value).split(/\s+/).filter(Boolean);
+    const list = appData.products.filter(p => {
+      const key = normVN(`${p.code} ${p.name} ${p.desc || ''}`);
+      return q.every(w => key.includes(w));
+    });
+    const tbody = document.getElementById('kgTableBody');
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">Không có sản phẩm.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map(p => `
+      <tr>
+        <td><div class="fw-semibold">${esc(p.name)}</div><small class="text-muted">${esc(p.code)}</small></td>
+        <td class="text-center">${esc(p.unit)}</td>
+        <td><input type="text" inputmode="decimal" class="form-control form-control-sm text-end kg-input"
+                   data-code="${esc(p.code)}" value="${p.kg != null ? esc(String(p.kg)) : ''}"
+                   placeholder="—" oninput="this.classList.add('kg-changed')"></td>
+      </tr>`).join('');
+  }
+
+  function saveProductKgUI(btn) {
+    const changed = Array.from(document.querySelectorAll('#kgTableBody .kg-input.kg-changed'))
+      .map(i => ({ code: i.dataset.code, kg: i.value.trim() }));
+    if (!changed.length) { alert('Chưa có thay đổi nào.'); return; }
+    const bad = changed.find(x => x.kg && !/^\d+([.,]\d+)?$/.test(x.kg));
+    if (bad) { alert(`Kg không hợp lệ cho sản phẩm ${bad.code}: "${bad.kg}"`); return; }
+
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang lưu...';
+    const done = () => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-save"></i> Lưu Thay Đổi'; };
+    google.script.run
+      .withSuccessHandler(res => {
+        done();
+        if (!res.success) { alert('Không lưu được: ' + res.error); return; }
+        changed.forEach(x => {
+          const p = appData.products.find(p => String(p.code) === x.code);
+          if (p) p.kg = x.kg ? Number(x.kg.replace(',', '.')) : null;
+        });
+        renderProductKg();
+        alert(`Đã cập nhật kg cho ${res.changed} sản phẩm. Áp dụng cho các đơn tạo từ bây giờ.`);
+      })
+      .withFailureHandler(err => { done(); alert('Lỗi: ' + err.message); })
+      .saveProductKg(changed);
+  }
+</script>
