@@ -102,6 +102,21 @@ Step by step:
 2. A slip can still be printed at any time. Printing records the crew and increments the counter but **does not change the status**.
 3. All later status changes are manual.
 
+### 2.4a Trips: combining orders on one own-vehicle run (Chuyến Xe / Ghép Đơn)
+
+An own vehicle (`XE_NHA`, or any vehicle type **not** in `CFG.PRINT_VEHICLES`) can carry orders for several customers on the same route. In the order details modal ("View") such orders show a **Chuyến Xe / Ghép Đơn** panel:
+
+1. **Start a trip.** A new trip starts with the order being viewed. The loading crew is pre-filled from that vehicle type's list (*Bốc Xếp*) and can be changed for this trip only.
+2. **Pick the driver and the truck** (sheets `TaiXe` and `Xe`; the **+** buttons add a new one). The truck's capacity (kg) is used for the weight check.
+3. **Add other customers' orders.** The list below shows open, own-vehicle orders that are not in another trip, filtered to the same delivery date by default (switch off "Cùng ngày giao" to see all). Each one shows its kg and the trip total if it were added (red if over capacity).
+4. **Adjust orders.** The pencil button on any order in the trip (or "Sửa đơn" for the order being viewed) opens an editor for address, delivery date, products and quantities. Kg is recalculated as you type, and the trip total and capacity bar update live. "Lưu đơn" saves the order and logs the changes.
+5. **Save the trip** ("Lưu chuyến"). The trip gets an ID (`CX-00001`, …), each order stores it in `Orders` column P, and every added or removed order gets a history entry. Saving warns if the total is over capacity or if the driver or truck is missing.
+6. **Print the trip dispatch slip** ("In phiếu xuất hàng"), the trip's equivalent of the `XE_KHACH` slip, for the loading crew. It shows the truck, driver and phone, loading/unloading crew, a numbered list of **all customers** on the trip (KH1, KH2, … with order ID, daily number, address, remarks and kg), and the goods **summed per product** (same code + unit) with a per-customer split under each line (e.g. `KH1: 5 · KH2: 3`), total quantity and total kg, plus four signature boxes. Each print increments the trip's counter (`ChuyenXe` column J), so later prints say "(BẢN IN LẠI - lần N)". The crew used is copied to `Orders` N–O of every order in the trip, and each order gets a history entry. If the trip has no crew selected, the current crew list for the vehicle type is used. Order statuses do not change.
+7. **Print the delivery sheet per customer** ("Phiếu giao theo khách") for the driver: one row per customer with address, goods and kg. Read-only, no counter.
+8. **Print order slips** as usual. An order in a trip prints its trip ID, driver and truck, and uses the trip's crew instead of the vehicle type's list.
+
+Removing every order and saving, or clicking "Hủy chuyến", dissolves the trip. The orders themselves are kept. `XE_KHACH` orders cannot join a trip, and closed orders (`Đã In Hóa Đơn`, `Hủy`) cannot be added or edited.
+
 ### 2.5 Exceptions
 
 | Situation | What to do | What the system does |
@@ -169,6 +184,18 @@ Row 1 of every sheet is a header; data starts on row 2.
 | M | Số Lần In | Print count |
 | N | Bốc Xếp Lên | Loading crew at the last print |
 | O | Bốc Xếp Xuống | Unloading crew at the last print |
+| P | Mã Chuyến | Trip ID (`CX-00001`) if the order is in a trip, otherwise empty |
+
+### `ChuyenXe` (trips)
+A Trip ID · B Created · C Driver · D Truck (plate) · E Loading crew · F Unloading crew · G Note · H Last updated · I Updated by · J Print count (trip dispatch slip)
+
+Which orders belong to a trip is stored only in `Orders` column P.
+
+### `TaiXe` (drivers)
+A Name · B Phone · C Note
+
+### `Xe` (trucks)
+A Plate · B Capacity (kg) · C Note
 
 ### `Order_Items`
 A Order ID · B Product code · C Product name · D Quantity · E Kg/ĐVT (copied when the order is created)
@@ -240,8 +267,8 @@ Badge colours are the `.status-*` classes in [css.html](css.html).
 1. Create a Google Spreadsheet with at least these sheets: `Orders`, `Order_Items`, `Products`, `Customers`, `Settings`, `Status_History` (header row in each, columns as in [section 4](#4-spreadsheet-structure)).
 2. Open **Extensions → Apps Script** and add the four files with the names from [section 1](#1-files).
 3. In the editor, run **`setupXeKhachFeature`** once. It:
-   - creates `Checkers` (with an Available/Off dropdown), `BocXep` and `NhanVienBocXep`,
-   - writes headers for `Orders` K–O and the `Kg/ĐVT` columns,
+   - creates `Checkers` (with an Available/Off dropdown), `BocXep`, `NhanVienBocXep`, `ChuyenXe`, `TaiXe` and `Xe`,
+   - writes headers for `Orders` K–P and the `Kg/ĐVT` columns,
    - adds any missing `Status`, `CheckStatus` and `Company` rows to `Settings` (via `syncSettingsFromConfig`, which is safe to run again after changing `CFG`).
 4. Fill in `Settings` with your `Admin` and `Vehicle` rows, then fill `Customers`, `Products` and `Checkers`.
 5. **Deploy → New deployment → Web app.** The app identifies users by `Session.getActiveUser().getEmail()`, so users must be signed in with Google accounts whose email the script can read (typically users in the same Google Workspace domain). With the wrong settings the user email is blank, the *Kiểm Hàng* screen shows "Không xác định được email đăng nhập", and admin features are unavailable.
@@ -249,7 +276,21 @@ Badge colours are the `.status-*` classes in [css.html](css.html).
 
 After changing code, update the existing deployment (**Manage deployments → Edit → New version**) so the URL stays the same.
 
+**Version check.** `APP_VERSION` in [Code.gs.js](Code.gs.js), `APP_VERSION` in [JavaScript.html](JavaScript.html) and `<meta name="app-version">` in [index.html](index.html) must be identical. On start-up the app compares them and shows a red bar listing each file's version if one of them is out of date (for example only some files were pasted, or the deployment was not given a new version). Bump all three together whenever you change the code. The same red bar also shows any JavaScript error, so the app never hangs silently on "Loading...".
+
 ---
+
+### Debugging a page that hangs on "Loading orders..."
+
+"Loading orders..." (plain text, no spinner) and no email in the top-right corner mean the start-up call `getInitialData()` never finished.
+
+1. **Wait 20 seconds.** A yellow bar at the bottom says which side failed: the JavaScript file did not run, or the server did not answer `getInitialData`.
+2. **Browser console (F12 → Console).** In the context drop-down at the top of the Console, pick the `userHtmlFrame` frame (the app runs in nested iframes). Look for red errors and the `[OrderSys]` lines. `SyntaxError` means the `JavaScript` file was pasted incompletely. `ScriptError` or "server error" means the server failed.
+3. **Run `debugStartup` in the editor.** Select it in the function drop-down, click **Run**, and read the Execution log. It checks each sheet (missing sheets, real vs. allocated rows), times `getInitialData`, `getOrdersData` and `getCheckerBoard`, prints the user email and admin flag, and reports any date-typed cell that would make `google.script.run` return `null`.
+4. **Apps Script → Executions.** Every call from the page is listed with its status (Completed / Failed / Timed out), duration, error and `console.log` output.
+5. **Test the latest code without redeploying:** **Deploy → Test deployments** gives a `/dev` URL that always runs the last saved code. The `/exec` URL runs the deployed version only.
+
+Admin menus (*Bốc Xếp*, *Sản Phẩm (Kg)*) appear only when start-up succeeded **and** the signed-in email matches an `Admin` row in `Settings`. `debugStartup` prints both values. An empty email means the deployment cannot read the user's address (see step 5 of installation).
 
 ## 7. Server functions (API)
 
@@ -260,7 +301,8 @@ Functions called from the client with `google.script.run`. Write operations run 
 | `getInitialData()` | | Customers, products, vehicles, statuses, current user, admin flag, config |
 | `submitOrder(orderData)` | | Create order + items, assign daily number |
 | `printOrder(orderId)` | | Increment print count, store crew, first print moves to `Chờ Xếp Hàng Lên Xe` and dispatches; returns slip data |
-| `getOrders()` | | All orders with items, newest first |
+| `getOrdersData(opts)` | | Orders with items, newest first, as `{orders, hidden, total, ms}`. By default skips closed orders not updated in the last `CFG.ORDER_DAYS` days; `{all: true}` loads everything |
+| `getOrders(opts)` | | Same as `getOrdersData(opts).orders` (used by the checker screen) |
 | `updateOrderStatus(orderId, status, remarks)` | | Manual status change; redispatches when needed |
 | `updateOrderRemarks(orderId, remarks)` | | Edit remarks (max 500 chars) on open orders |
 | `getOrderHistory(orderId)` | | Status history entries |
@@ -273,6 +315,14 @@ Functions called from the client with `google.script.run`. Write operations run 
 | `saveCrewList(vehicle, up, down)` | ✔ | Replace the crew list for one vehicle |
 | `addCrewStaff(name)` | ✔ | Add a crew member to the staff list |
 | `saveProductKg(list)` | ✔ | Update kg per unit for products |
+| `updateOrderDetails(orderId, data)` | | Edit address, delivery date, products and quantities of an open order; logs the changes |
+| `getTripMeta()` | | Drivers, trucks, crew staff and default crew per vehicle type |
+| `getTrip(tripId)` | | Trip details and its order IDs |
+| `saveTrip(trip)` | | Create / update a trip (orders, driver, truck, crew, note); empty order list dissolves it |
+| `printTripSlip(tripId)` | | Print / reprint the combined trip dispatch slip: increments the trip print count, stores the crew on each order, logs history |
+| `getTripPrintData(tripId)` | | Data for the per-customer delivery sheet (read-only) |
+| `addDriver(name, phone)` | | Add a driver to `TaiXe` |
+| `addTruck(plate, capacityKg)` | | Add a truck to `Xe` |
 
 Editor-only: `setupXeKhachFeature()`, `syncSettingsFromConfig()`.
 
@@ -287,6 +337,7 @@ Editor-only: `setupXeKhachFeature()`, `syncSettingsFromConfig()`.
 - **Weights** are copied onto each order line when the order is created. Old orders without a copied weight fall back to the product's current weight.
 - **Mobile.** The customer/product pickers are full-screen modals instead of `<datalist>`, and listen to several input events so Vietnamese Telex/VNI keyboards on Android work. If data does not load on a phone, the usual cause is Chrome signed in to several Google accounts; use an incognito tab or sign out of the extra accounts.
 - **Printing** uses `window.print()` on the hidden `#printArea`; the `@media print` rules hide everything else.
+- **Never write `/*` or `*/` inside a string in `JavaScript.html` or `Index.html`.** HtmlService strips comments from served scripts without regard to strings. A `/*` inside a string (e.g. `'(—/*)'`) makes it delete everything up to the next `*/`, and the page fails with `SyntaxError: Invalid or unexpected token`. Likewise avoid `//` inside strings (e.g. URLs). Build them with string concatenation if needed (`'/' + '/'`).
 
 ---
 
@@ -295,6 +346,6 @@ Editor-only: `setupXeKhachFeature()`, `syncSettingsFromConfig()`.
 - **Order ID** is the last row's ID + 1. Sorting `Orders` or deleting its last row can produce a duplicate ID. Do not sort the sheet in place; use a filter view.
 - **Manual status changes are open to every user** and allow any jump (e.g. straight to `Đã In Hóa Đơn`). Only admin functions check permissions.
 - **`setupXeKhachFeature` does not create** `Orders`, `Order_Items`, `Products`, `Customers`, `Settings` or `Status_History`; they must already exist.
-- **Full-sheet reads.** `getOrders()` and `getOrderHistory()` read whole sheets on every call. With many thousands of rows, consider archiving old orders.
+- **Full-sheet reads.** `getOrdersData()` and `getOrderHistory()` read whole sheets on every call. The dashboard only *sends* open orders plus closed orders from the last `CFG.ORDER_DAYS` days (KPI counts cover only those), but the sheets are still read in full. With many thousands of rows, consider archiving old orders. Each call logs its row counts and timings to **Apps Script → Executions**.
 - **Email quota.** `MailApp` has a daily send limit per account (lower for consumer Gmail than Workspace).
 - **Checker Off and dispatch.** Setting a checker to `Off` directly in the sheet works, but does not trigger dispatch. Use the app's toggle, or any later action will dispatch.

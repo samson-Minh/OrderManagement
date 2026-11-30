@@ -47,6 +47,17 @@
   .crew-list .list-group-item { cursor: pointer; padding: .65rem 1rem; }
   .crew-list .list-group-item.checked { background: #e7f1ff; font-weight: 600; }
 
+  /* Chuyến xe / ghép đơn */
+  .trip-crew { max-height: 140px; overflow-y: auto; }
+  .crew-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .6rem; margin: 0 .35rem .35rem 0;
+               border: 1px solid #ced4da; border-radius: 999px; font-size: .85rem; cursor: pointer;
+               user-select: none; background: #fff; }
+  .crew-chip.on { background: #e7f1ff; border-color: #0d6efd; font-weight: 600; }
+  .trip-cands { max-height: 320px; overflow-y: auto; }
+  .trip-cand-search { max-width: 340px; }
+  .min-w-0 { min-width: 0; }
+  .trip-badge { font-size: .75rem; }
+
   .daily-no { display: inline-block; min-width: 28px; padding: 2px 6px; border-radius: 6px;
               background: #212529; color: #fff; font-size: .8rem; text-align: center; }
   .task-no { font-size: 2.2rem; font-weight: 800; line-height: 1; }
@@ -79,5 +90,8 @@
   .kg-input.kg-changed { border-color: #fd7e14; background: #fff8ef; }
   .slip-sign { display: flex; justify-content: space-between; margin-top: 14px; text-align: center; }
   .slip-sign div { width: 33%; }
+  .slip-sign.four div { width: 25%; }
+  .slip-section { font-weight: bold; margin: 8px 0 3px; text-transform: uppercase; font-size: 12px; }
+  .slip-parts { font-size: 10px; font-style: italic; }
   .slip-sign small { display: block; font-style: italic; margin-bottom: 50px; }
 </style>

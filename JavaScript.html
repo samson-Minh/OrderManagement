@@ -1,4 +1,45 @@
 <script>
+  window.__appJsLoaded = true; // cho bộ canh giờ khởi động trong Index.html
+
+  // Phải giống APP_VERSION trong Code.gs và <meta name="app-version"> trong Index.html
+  const APP_VERSION = '2026-11-30.5';
+
+  // ================= BÁO LỖI LÊN MÀN HÌNH =================
+  // Mọi lỗi JavaScript đều hiện thành dải đỏ trên cùng, không để app treo im lặng ở "Loading..."
+  function showAppError(msg) {
+    let bar = document.getElementById('appErrorBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'appErrorBar';
+      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:3000;background:#dc3545;color:#fff;' +
+        'padding:8px 40px 8px 12px;font-size:14px;max-height:40vh;overflow:auto;white-space:pre-wrap';
+      const x = document.createElement('button');
+      x.textContent = '×';
+      x.style.cssText = 'position:absolute;top:4px;right:10px;background:none;border:0;color:#fff;font-size:22px';
+      x.onclick = () => bar.remove();
+      bar.appendChild(x);
+      bar.appendChild(document.createElement('div'));
+      document.body.appendChild(bar);
+    }
+    const box = bar.lastChild;
+    box.textContent = (box.textContent ? box.textContent + '\n' : '') + msg;
+  }
+  window.addEventListener('error', e => showAppError('Lỗi: ' + (e.message || e.error)));
+  window.addEventListener('unhandledrejection', e => showAppError('Lỗi: ' + ((e.reason && e.reason.message) || e.reason)));
+
+  /** So phiên bản 3 file đang chạy trên Apps Script (Code / Index / JavaScript) */
+  function checkAppVersions(serverVersion) {
+    const meta = document.querySelector('meta[name="app-version"]');
+    const v = { 'Code.gs': serverVersion || '(cũ, chưa có)', 'Index': meta ? meta.content : '(cũ, chưa có)', 'JavaScript': APP_VERSION };
+    const ok = Object.keys(v).every(k => v[k] === APP_VERSION);
+    if (!ok) {
+      showAppError('Các file trên Apps Script KHÔNG cùng phiên bản → app có thể không chạy đúng.\n' +
+        Object.keys(v).map(k => `  ${k}: ${v[k]}`).join('\n') +
+        '\nHãy dán lại đủ 4 file (Code, Index, JavaScript, CSS), lưu, rồi Deploy > Manage deployments > Edit > New version.');
+    }
+    return ok;
+  }
+
   let appData = { customers: [], products: [], vehicles: [], statuses: [], orders: [], cfg: {}, currentUser: '' };
   let currentModalOrder = '';
   let checkerBoard = null;
@@ -22,7 +63,13 @@
 
   // ================= KHỞI TẠO =================
   window.onload = function() {
+    const t0 = Date.now();
+    console.log('[OrderSys] gọi getInitialData...');
     google.script.run.withSuccessHandler(data => {
+      window.__appInitDone = true;
+      console.log(`[OrderSys] getInitialData xong sau ${Date.now() - t0}ms`, data);
+      if (!data) { showAppError('Server trả về dữ liệu rỗng khi khởi động (getInitialData). Xem Apps Script > Executions.'); return; }
+      checkAppVersions(data.appVersion);
       appData = {...appData, ...data};
       document.getElementById('user-info').textContent = appData.currentUser || '';
       // Menu chỉ dành cho Admin (server vẫn kiểm tra quyền khi lưu)
@@ -33,6 +80,9 @@
       setDefaultDeliveryDate();
       showView(window.INITIAL_VIEW || 'dashboard');
     }).withFailureHandler(err => {
+      window.__appInitDone = true;
+      console.error('[OrderSys] getInitialData LỖI', err);
+      showAppError('Không tải được dữ liệu khởi động (getInitialData): ' + (err && err.message));
       // Hay gặp trên điện thoại khi Chrome đăng nhập NHIỀU tài khoản Google cùng lúc
       alert('Không tải được dữ liệu (khách hàng, sản phẩm...):\n' + err.message +
             '\n\nNếu Chrome đang đăng nhập nhiều tài khoản Google, hãy mở link bằng tab ẩn danh ' +
@@ -43,8 +93,9 @@
   // ================= Ô TÌM KIẾM GỢI Ý (thay cho <datalist>, chạy được trên mobile) =================
   /** Bỏ dấu tiếng Việt + chữ thường, để gõ "dat trong" vẫn ra "Đất trồng" */
   function normVN(s) {
-    return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+    // \u0300-\u036f = dấu thanh tách rời sau NFD. Viết dạng mã ASCII: ký tự dấu "trần" dễ hỏng khi copy/paste.
+    return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\u0111/g, 'd').replace(/\u0110/g, 'D').toLowerCase();
   }
 
   let acCustomers = [];
@@ -295,6 +346,9 @@
     const crewRows = (d.crewUp || d.crewDown) ? `
           <tr><td>Bốc xếp lên:</td><td>${esc(d.crewUp || '—')}</td></tr>
           <tr><td>Bốc xếp xuống:</td><td>${esc(d.crewDown || '—')}</td></tr>` : '';
+    const tripRows = d.tripId ? `
+          <tr><td>Chuyến xe:</td><td><b>${esc(d.tripId)}</b></td></tr>
+          <tr><td>Tài xế / Xe:</td><td>${esc(d.driver || '—')} / ${esc(d.truck || '—')}</td></tr>` : '';
 
     return `
       <div class="slip">
@@ -313,6 +367,7 @@
           <tr><td>Địa chỉ giao:</td><td>${esc(d.deliveryAddress)}</td></tr>
           <tr><td>Ngày giao:</td><td>${fmtDate(d.deliveryDate)}</td></tr>
           <tr><td>Loại xe:</td><td>${esc(d.vehicleType)}</td></tr>
+          ${tripRows}
           <tr><td>Người kiểm hàng:</td><td>${esc(d.checkerName || '(đang chờ phân công)')}</td></tr>
           ${crewRows}
           <tr><td>Ghi chú:</td><td>${esc(d.remarks)}</td></tr>
@@ -389,14 +444,35 @@
   }
 
   // ================= DASHBOARD =================
-  function loadOrders() {
-    document.getElementById('ordersTableBody').innerHTML = '<tr><td colspan="7" class="text-center">Loading...</td></tr>';
-    google.script.run.withSuccessHandler(data => {
-      appData.orders = data;
-      updateKPIs();
-      filterOrders();
-      renderStatusCards();
-    }).getOrders();
+  /** @param {Function=} cb chạy sau khi đã tải xong và vẽ lại danh sách đơn */
+  function loadOrders(cb) {
+    const tbody = document.getElementById('ordersTableBody');
+    // Ô mới trong Index.html; nếu Index trên Apps Script còn bản cũ thì vẫn chạy được (checkAppVersions đã báo)
+    const info = document.getElementById('ordersLoadInfo') || { textContent: '' };
+    const oldSwitch = document.getElementById('showOldOrders');
+    const showAll = !!(oldSwitch && oldSwitch.checked);
+    const t0 = Date.now();
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center"><span class="spinner-border spinner-border-sm"></span> Đang tải đơn hàng...</td></tr>';
+    const fail = msg => {
+      tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-4">Không tải được đơn hàng: ${esc(msg)}
+        <br><button class="btn btn-sm btn-outline-secondary mt-2" onclick="loadOrders()">Thử lại</button></td></tr>`;
+      info.textContent = '';
+    };
+    google.script.run
+      .withSuccessHandler(res => {
+        // null = server trả về dữ liệu không gửi được (vd có ô kiểu ngày ở cột chữ)
+        if (!res || !Array.isArray(res.orders)) { fail('Server trả về dữ liệu rỗng. Xem Apps Script > Executions.'); return; }
+        appData.orders = res.orders;
+        info.textContent = `${res.orders.length} đơn` +
+          (res.hidden ? ` · ẩn ${res.hidden} đơn đã đóng cũ` : '') +
+          ` · server ${(res.ms / 1000).toFixed(1)}s, tổng ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+        updateKPIs();
+        filterOrders();
+        renderStatusCards();
+        if (typeof cb === 'function') cb();
+      })
+      .withFailureHandler(err => fail(err.message))
+      .getOrdersData({ all: showAll });
   }
 
   function updateKPIs() {
@@ -430,7 +506,8 @@
     const search = document.getElementById('searchOrders').value.toLowerCase();
     const status = document.getElementById('filterStatus').value;
     const filtered = appData.orders.filter(o => {
-      const matchSearch = o.orderId.toLowerCase().includes(search) || o.customerName.toLowerCase().includes(search);
+      const matchSearch = o.orderId.toLowerCase().includes(search) || o.customerName.toLowerCase().includes(search) ||
+                          String(o.tripId || '').toLowerCase().includes(search);
       const matchStatus = status === "" || o.status === status;
       return matchSearch && matchStatus;
     });
@@ -476,8 +553,10 @@
         <td><strong>${esc(o.orderId)}</strong>${dailyNoBadge(o)}</td>
         <td>${new Date(o.createdDate).toLocaleDateString('vi-VN')}</td>
         <td>${esc(o.customerName)}</td>
-        <td><small>${esc(o.productSummary)}</small></td>
-        <td>${esc(o.vehicleType)}</td>
+        <td><small>${esc(o.productSummary)}</small>${o.totalKg ? `<br><small class="text-muted">${fmtKg(o.totalKg)} kg</small>` : ''}</td>
+        <td>${esc(o.vehicleType)}${o.tripId
+          ? `<br><span class="badge bg-success-subtle text-success-emphasis border trip-badge"><i class="bi bi-truck"></i> ${esc(o.tripId)}</span>`
+          : ''}</td>
         <td><span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span></td>
         <td class="text-nowrap">
           <button class="btn btn-sm btn-outline-primary" onclick="openOrderDetails('${esc(o.orderId)}')">View</button>
@@ -488,14 +567,29 @@
   }
 
   function openOrderDetails(orderId) {
-    const order = appData.orders.find(o => o.orderId === orderId);
+    const order = orderById(orderId);
     if (!order) return;
 
     currentModalOrder = orderId;
+    editState = null;
+    document.getElementById('modEditBox').style.display = 'none';
+    renderModalOrder(order);
+    document.getElementById('modNewStatus').value = order.status;
+    document.getElementById('modStatusRemarks').value = '';
+
+    // focus:false: để mở được màn hình chọn sản phẩm (modal thứ 2) bên trên mà vẫn gõ tìm được
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('orderDetailsModal'), { focus: false }).show();
+    loadModalHistory(orderId);
+    initTripPanel(order);
+  }
+
+  /** Vẽ phần thông tin + sản phẩm của đơn đang xem (gọi lại sau khi sửa đơn / lưu chuyến) */
+  function renderModalOrder(order) {
+    const orderId = order.orderId;
     document.getElementById('modalOrderId').innerText = orderId;
     document.getElementById('modCustomer').innerText = order.customerName;
     document.getElementById('modAddress').innerText = order.deliveryAddress;
-    document.getElementById('modVehicle').innerText = order.vehicleType;
+    document.getElementById('modVehicle').innerText = order.vehicleType + (order.tripId ? ` · Chuyến ${order.tripId}` : '');
     document.getElementById('modDailyNo').innerText = order.dailyNo || '-';
     document.getElementById('modChecker').innerText = order.checker || '-';
     showModalRemarks(order.remarks);
@@ -509,15 +603,741 @@
     document.getElementById('modStatusBadge').innerHTML =
       `<span class="status-badge ${getBadgeClass(order.status)}">${esc(order.status)}</span>`;
     document.getElementById('modDate').innerText = fmtDate(order.deliveryDate);
-    document.getElementById('modItemsBody').innerHTML =
-      order.items.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.qty)}</td></tr>`).join('');
-
-    document.getElementById('modNewStatus').value = order.status;
-    document.getElementById('modStatusRemarks').value = '';
-
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('orderDetailsModal')).show();
-    loadModalHistory(orderId);
+    document.getElementById('modItemsBody').innerHTML = order.items.map(i => `
+      <tr>
+        <td>${esc(i.name)}<br><small class="text-muted">${esc(i.code)}</small></td>
+        <td class="text-center">${esc(i.unit)}</td>
+        <td class="text-end fw-bold">${esc(i.qty)}</td>
+        <td class="text-end">${i.kg != null ? fmtKg(i.kg) : '—'}</td>
+      </tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted">Chưa có sản phẩm</td></tr>';
+    document.getElementById('modItemsFoot').innerHTML = `
+      <tr>
+        <td colspan="2" class="text-end fw-bold">Tổng cộng</td>
+        <td class="text-end fw-bold">${esc(order.totalItems)}</td>
+        <td class="text-end fw-bold text-nowrap">${fmtKg(order.totalKg)} kg</td>
+      </tr>` + (order.missingKg
+        ? '<tr><td colspan="4" class="small fst-italic text-muted">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</td></tr>'
+        : '');
+    document.getElementById('modEditOrderBtn').style.display = isOpenOrder(order) ? '' : 'none';
   }
+
+  // ================= SỬA ĐƠN + CHUYẾN XE / GHÉP ĐƠN =================
+  /*
+   * Xe nhà (XE_NHA...) chở nhiều đơn của nhiều khách cùng tuyến -> ghép thành 1 chuyến.
+   * tripState: bản nháp của chuyến đang xem, chỉ ghi lên server khi bấm "Lưu chuyến".
+   * editState: bản nháp sửa 1 đơn (đơn đang xem hoặc đơn khác trong chuyến), lưu bằng "Lưu đơn".
+   * Khối lượng chuyến luôn tính lại theo bản nháp sửa đơn để thấy ngay ảnh hưởng tới tải trọng xe.
+   */
+  let tripMeta = null;   // {drivers:[{name,phone}], trucks:[{plate,capacityKg}], staff:[], crewByVehicle:{}}
+  let tripState = null;  // {tripId, orderIds:[], driver, truck, crewUp:[], crewDown:[], note, dirty}
+  let editState = null;  // {orderId, items:[{code,name,unit,qty,kgPerUnit}], origKg:{code:kg}, dirty}
+
+  function gsRun(fn, ...args) {
+    return new Promise((resolve, reject) =>
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](...args));
+  }
+
+  function escAttr(v) { return esc(v).replace(/"/g, '&quot;'); }
+  function orderById(id) { return appData.orders.find(o => o.orderId === id); }
+  function isOpenOrder(o) { return !!o && ![appData.cfg.stDone, appData.cfg.stCancel].includes(o.status); }
+  /** Chỉ loại xe KHÔNG đi luồng in phiếu + kiểm hàng (XE_NHA...) mới ghép chuyến */
+  function canTrip(o) { return !!o && !isPrintVehicle(o.vehicleType); }
+  function vehKey(v) { return String(v || '').trim().toUpperCase(); }
+  function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+  /** ISO -> "yyyy-mm-dd" theo giờ máy người dùng (dùng cho <input type=date> và so cùng ngày giao) */
+  function dateKey(iso) {
+    const d = new Date(iso);
+    if (!iso || isNaN(d)) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function spinnerBtn(btn, text) {
+    const old = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${text || 'Đang lưu...'}`;
+    return () => { btn.disabled = false; btn.innerHTML = old; };
+  }
+
+  // ---------- Khối lượng ----------
+  function editKgTotal() {
+    return round2(editState.items.reduce((s, it) =>
+      s + (it.kgPerUnit != null ? (Number(it.qty) || 0) * it.kgPerUnit : 0), 0));
+  }
+  /** Kg của 1 đơn; nếu đơn đang được sửa thì lấy theo bản nháp */
+  function orderKgNow(id) {
+    if (editState && editState.orderId === id) return editKgTotal();
+    const o = orderById(id);
+    return o ? Number(o.totalKg) || 0 : 0;
+  }
+  function orderMissingKg(id) {
+    if (editState && editState.orderId === id) return editState.items.some(it => it.kgPerUnit == null);
+    const o = orderById(id);
+    return !!(o && o.missingKg);
+  }
+  function tripTotalKg() { return tripState ? round2(tripState.orderIds.reduce((s, id) => s + orderKgNow(id), 0)) : 0; }
+  function tripCapacity() {
+    if (!tripState || !tripMeta) return null;
+    const t = tripMeta.trucks.find(x => x.plate === tripState.truck);
+    return t && t.capacityKg ? Number(t.capacityKg) : null;
+  }
+
+  // ---------- Khung chuyến xe ----------
+  function ensureTripMeta() {
+    return tripMeta ? Promise.resolve(tripMeta) : gsRun('getTripMeta').then(m => (tripMeta = m));
+  }
+
+  function initTripPanel(order) {
+    const box = document.getElementById('modTripBox');
+    tripState = null;
+    // Đơn đã đóng mà chưa ghép chuyến thì không cần khung ghép đơn
+    if (!canTrip(order) || (!isOpenOrder(order) && !order.tripId)) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    document.getElementById('tripCandSearch').value = '';
+    document.getElementById('tripSameDay').checked = true;
+    document.getElementById('tripIdBadge').innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    document.getElementById('tripOrdersBody').innerHTML =
+      '<tr><td colspan="5" class="text-center text-muted">Đang tải chuyến xe...</td></tr>';
+    ['tripWeight', 'tripCandList', 'tripCrewUp', 'tripCrewDown', 'tripCrewHint'].forEach(id => {
+      document.getElementById(id).innerHTML = '';
+    });
+
+    Promise.all([ensureTripMeta(), order.tripId ? gsRun('getTrip', order.tripId) : Promise.resolve(null)])
+      .then(([meta, trip]) => {
+        if (currentModalOrder !== order.orderId) return; // người dùng đã mở đơn khác
+        if (trip) {
+          tripState = { tripId: trip.tripId, orderIds: trip.orderIds, driver: trip.driver, truck: trip.truck,
+                        crewUp: trip.crewUp, crewDown: trip.crewDown, note: trip.note,
+                        printCount: trip.printCount || 0, dirty: false };
+        } else {
+          // Chuyến mới: bắt đầu với đơn đang xem, bốc xếp mặc định theo loại xe
+          const c = meta.crewByVehicle[vehKey(order.vehicleType)] || { up: [], down: [] };
+          tripState = { tripId: '', orderIds: [order.orderId], driver: '', truck: '',
+                        crewUp: c.up.slice(), crewDown: c.down.slice(), note: '', printCount: 0, dirty: false };
+        }
+        renderTripPanel();
+      })
+      .catch(err => {
+        document.getElementById('tripIdBadge').innerHTML = '';
+        document.getElementById('tripOrdersBody').innerHTML =
+          `<tr><td colspan="5" class="text-danger">Không tải được chuyến xe: ${esc(err.message)}</td></tr>`;
+      });
+  }
+
+  function renderTripPanel() {
+    if (!tripState || !tripMeta) return;
+    updateTripHeader();
+    renderTripSelects();
+    renderTripCrew();
+    renderTripOrders();
+    renderTripWeight();
+    renderTripCandidates();
+  }
+
+  function markTripDirty() {
+    tripState.dirty = true;
+    updateTripHeader();
+  }
+
+  function updateTripHeader() {
+    const s = tripState;
+    document.getElementById('tripIdBadge').innerHTML = s.tripId
+      ? `<span class="badge bg-success">${esc(s.tripId)}</span>` +
+        (s.printCount ? ` <span class="badge bg-light text-dark border">Đã in phiếu xuất ${s.printCount} lần</span>` : '')
+      : '<span class="badge bg-secondary">Chuyến mới — chưa lưu</span>';
+    document.getElementById('tripDirtyBadge').style.display = s.dirty && s.tripId ? '' : 'none';
+    const pb = document.getElementById('tripPrintBtn');
+    pb.style.display = s.tripId ? '' : 'none';
+    pb.className = 'btn btn-sm ' + (s.printCount ? 'btn-outline-primary' : 'btn-primary');
+    pb.innerHTML = `<i class="bi bi-printer"></i> ${s.printCount ? 'In lại phiếu xuất hàng' : 'In phiếu xuất hàng'}`;
+    document.getElementById('tripDeliveryBtn').style.display = s.tripId ? '' : 'none';
+    document.getElementById('tripDissolveBtn').style.display = s.tripId ? '' : 'none';
+    document.getElementById('tripCrewHint').textContent = s.tripId
+      ? 'Phiếu in của các đơn trong chuyến dùng danh sách bốc xếp này.'
+      : 'Mặc định lấy danh sách bốc xếp theo loại xe. Có thể chọn lại cho riêng chuyến này.';
+  }
+
+  function renderTripSelects() {
+    const fill = (sel, items, current, placeholder) => {
+      sel.innerHTML = '';
+      sel.add(new Option(placeholder, ''));
+      items.forEach(x => sel.add(new Option(x.label, x.value)));
+      if (current && !items.some(x => x.value === current)) sel.add(new Option(current + ' (không còn trong danh sách)', current));
+      sel.value = current || '';
+    };
+    fill(document.getElementById('tripDriver'),
+      tripMeta.drivers.map(d => ({ value: d.name, label: d.name + (d.phone ? ' · ' + d.phone : '') })),
+      tripState.driver, tripMeta.drivers.length ? '— Chọn tài xế —' : '— Chưa có tài xế (bấm + để thêm) —');
+    fill(document.getElementById('tripTruck'),
+      tripMeta.trucks.map(t => ({ value: t.plate, label: t.plate + (t.capacityKg ? ` · ${fmtKg(t.capacityKg)} kg` : '') })),
+      tripState.truck, tripMeta.trucks.length ? '— Chọn xe —' : '— Chưa có xe (bấm + để thêm) —');
+    document.getElementById('tripNote').value = tripState.note || '';
+  }
+
+  function onTripFieldChange(noteOnly) {
+    if (!tripState) return;
+    tripState.driver = document.getElementById('tripDriver').value;
+    tripState.truck = document.getElementById('tripTruck').value;
+    tripState.note = document.getElementById('tripNote').value;
+    markTripDirty();
+    if (!noteOnly) { renderTripWeight(); renderTripCandidates(); if (editState) updateEditTotals(); }
+  }
+
+  function renderTripCrew() {
+    const staff = tripMeta.staff || [];
+    [['crewUp', 'tripCrewUp', 'tripUpCount'], ['crewDown', 'tripCrewDown', 'tripDownCount']].forEach(([key, boxId, cntId]) => {
+      const sel = tripState[key];
+      const names = staff.concat(sel.filter(n => !staff.includes(n)));
+      const box = document.getElementById(boxId);
+      box.innerHTML = names.length ? names.map((n, i) => `
+        <label class="crew-chip ${sel.includes(n) ? 'on' : ''}">
+          <input type="checkbox" class="form-check-input m-0" data-i="${i}" ${sel.includes(n) ? 'checked' : ''}> ${esc(n)}
+        </label>`).join('')
+        : '<span class="small text-muted">Chưa có nhân viên bốc xếp (sheet NhanVienBocXep).</span>';
+      box.querySelectorAll('input').forEach(cb => cb.onchange = () => {
+        const n = names[Number(cb.dataset.i)];
+        const arr = tripState[key];
+        const k = arr.indexOf(n);
+        if (cb.checked && k < 0) arr.push(n);
+        if (!cb.checked && k > -1) arr.splice(k, 1);
+        cb.closest('label').classList.toggle('on', cb.checked);
+        document.getElementById(cntId).textContent = arr.length;
+        markTripDirty();
+      });
+      document.getElementById(cntId).textContent = sel.length;
+    });
+  }
+
+  function renderTripOrders() {
+    const body = document.getElementById('tripOrdersBody');
+    if (!tripState.orderIds.length) {
+      body.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Chưa có đơn nào. Thêm đơn ở danh sách bên dưới.</td></tr>';
+      return;
+    }
+    body.innerHTML = tripState.orderIds.map(id => {
+      const o = orderById(id) || { orderId: id, customerName: '(đơn cũ đã đóng — bật "Hiện cả đơn cũ đã đóng" để xem)', status: '' };
+      const editing = editState && editState.orderId === id;
+      return `
+        <tr class="${id === currentModalOrder ? 'table-primary' : ''}">
+          <td class="text-nowrap"><strong>${esc(id)}</strong>${dailyNoBadge(o)}</td>
+          <td><div class="fw-semibold">${esc(o.customerName)}</div><small class="text-muted">${esc(o.deliveryAddress || '')}</small></td>
+          <td><span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span></td>
+          <td class="text-end text-nowrap">${fmtKg(orderKgNow(id))}${orderMissingKg(id) ? '*' : ''}
+            ${editing ? '<br><span class="badge bg-primary">đang sửa</span>' : ''}</td>
+          <td class="text-nowrap text-end">
+            ${isOpenOrder(o) ? `<button type="button" class="btn btn-sm btn-outline-primary" title="Sửa đơn"
+                 data-act="edit" data-id="${escAttr(id)}"><i class="bi bi-pencil"></i></button>` : ''}
+            <button type="button" class="btn btn-sm btn-outline-danger" title="Bỏ khỏi chuyến"
+                    data-act="remove" data-id="${escAttr(id)}"><i class="bi bi-x-lg"></i></button>
+          </td>
+        </tr>`;
+    }).join('');
+    body.querySelectorAll('button[data-act]').forEach(b => b.onclick = () =>
+      b.dataset.act === 'edit' ? startEditOrder(b.dataset.id) : removeFromTrip(b.dataset.id));
+  }
+
+  function renderTripWeight() {
+    const box = document.getElementById('tripWeight');
+    const total = tripTotalKg(), cap = tripCapacity();
+    let html = `
+      <div class="d-flex flex-wrap justify-content-between align-items-end gap-2">
+        <div><span class="text-muted small">Tổng khối lượng chuyến (${tripState.orderIds.length} đơn)</span>
+          <div class="fs-4 fw-bold">${fmtKg(total)} kg</div></div>`;
+    if (cap) {
+      const pct = total / cap * 100;
+      const cls = pct > 100 ? 'bg-danger' : pct >= 90 ? 'bg-warning' : 'bg-success';
+      const msg = pct > 100
+        ? `<span class="text-danger fw-bold"><i class="bi bi-exclamation-triangle"></i> Vượt tải ${fmtKg(total - cap)} kg</span>`
+        : `<span class="text-muted">Còn trống ${fmtKg(cap - total)} kg</span>`;
+      html += `<div class="text-end small">Tải trọng xe: <b>${fmtKg(cap)} kg</b> (${Math.round(pct)}%)<br>${msg}</div></div>
+        <div class="progress mt-1" style="height:10px"><div class="progress-bar ${cls}" style="width:${Math.min(pct, 100)}%"></div></div>`;
+    } else {
+      html += `<div class="small text-muted text-end">${tripState.truck
+        ? 'Xe chưa khai báo tải trọng (sheet Xe, cột B)' : 'Chọn xe để so với tải trọng'}</div></div>`;
+    }
+    if (tripState.orderIds.some(orderMissingKg)) {
+      html += '<div class="small fst-italic text-muted mt-1">(*) Có sản phẩm chưa khai báo kg, không tính vào tổng.</div>';
+    }
+    box.innerHTML = html;
+  }
+
+  /** Đơn có thể thêm: còn mở, xe nhà, chưa thuộc chuyến khác; mặc định cùng ngày giao với đơn đang xem */
+  function renderTripCandidates() {
+    if (!tripState) return;
+    const list = document.getElementById('tripCandList');
+    const anchor = orderById(currentModalOrder) || {};
+    const day = dateKey(anchor.deliveryDate);
+    const sameDay = document.getElementById('tripSameDay').checked;
+    const words = normVN(document.getElementById('tripCandSearch').value).split(/\s+/).filter(Boolean);
+    const total = tripTotalKg(), cap = tripCapacity();
+
+    const cands = appData.orders.filter(o =>
+      !tripState.orderIds.includes(o.orderId) && isOpenOrder(o) && canTrip(o) &&
+      (!o.tripId || o.tripId === tripState.tripId) &&
+      (!sameDay || dateKey(o.deliveryDate) === day) &&
+      words.every(w => normVN(`${o.orderId} ${o.customerName} ${o.deliveryAddress} ${o.dailyNo}`).includes(w)));
+
+    if (!cands.length) {
+      list.innerHTML = `<div class="list-group-item text-muted small">Không có đơn phù hợp${sameDay
+        ? ` giao ngày ${fmtDate(anchor.deliveryDate)} — tắt "Cùng ngày giao" để xem thêm` : ''}.</div>`;
+      return;
+    }
+    list.innerHTML = cands.slice(0, 50).map(o => {
+      const after = round2(total + (Number(o.totalKg) || 0));
+      const over = cap && after > cap;
+      const same = o.customerName === anchor.customerName;
+      return `
+        <div class="list-group-item d-flex align-items-center gap-2">
+          <div class="flex-grow-1 min-w-0">
+            <div><strong>${esc(o.orderId)}</strong>${dailyNoBadge(o)} · <span class="fw-semibold">${esc(o.customerName)}</span>
+              ${same ? '<span class="badge bg-info-subtle text-info-emphasis">cùng khách</span>' : ''}
+              <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span></div>
+            <small class="text-muted d-block text-truncate">${esc(o.deliveryAddress)} · Giao ${fmtDate(o.deliveryDate)} · ${esc(o.vehicleType)}</small>
+            <small class="text-muted d-block text-truncate">${esc(o.productSummary)}</small>
+          </div>
+          <div class="text-end text-nowrap small">
+            <b>${fmtKg(o.totalKg)} kg</b>${o.missingKg ? '*' : ''}<br>
+            <span class="${over ? 'text-danger fw-bold' : 'text-muted'}" title="Tổng chuyến nếu thêm đơn này">→ ${fmtKg(after)} kg</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-success text-nowrap" data-id="${escAttr(o.orderId)}">
+            <i class="bi bi-plus-lg"></i> Thêm</button>
+        </div>`;
+    }).join('') + (cands.length > 50
+      ? `<div class="list-group-item small text-muted">... còn ${cands.length - 50} đơn, gõ để lọc thêm</div>` : '');
+    list.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => addToTrip(b.dataset.id));
+  }
+
+  function addToTrip(id) {
+    if (tripState.orderIds.includes(id)) return;
+    tripState.orderIds.push(id);
+    markTripDirty();
+    renderTripOrders(); renderTripWeight(); renderTripCandidates();
+  }
+
+  function removeFromTrip(id) {
+    if (editState && editState.orderId === id && editState.dirty &&
+        !confirm(`Đơn ${id} đang sửa chưa lưu. Vẫn bỏ khỏi chuyến?`)) return;
+    tripState.orderIds = tripState.orderIds.filter(x => x !== id);
+    markTripDirty();
+    renderTripOrders(); renderTripWeight(); renderTripCandidates();
+  }
+
+  function saveTripUI(btn) {
+    const s = tripState;
+    if (!s) return;
+    if (editState && editState.dirty &&
+        !confirm(`Đơn ${editState.orderId} đang sửa chưa lưu. Vẫn lưu chuyến (phần sửa đơn chưa được lưu)?`)) return;
+    if (!s.orderIds.length) {
+      if (!s.tripId) { alert('Chuyến chưa có đơn nào.'); return; }
+      if (!confirm(`Chuyến ${s.tripId} không còn đơn nào. Hủy chuyến?`)) return;
+    } else {
+      const cap = tripCapacity(), total = tripTotalKg();
+      if (cap && total > cap &&
+          !confirm(`Tổng ${fmtKg(total)} kg VƯỢT tải trọng xe ${s.truck} (${fmtKg(cap)} kg). Vẫn lưu?`)) return;
+      if ((!s.driver || !s.truck) && !confirm('Chưa chọn tài xế hoặc xe. Vẫn lưu chuyến?')) return;
+    }
+    submitTrip(btn, s.orderIds);
+  }
+
+  function dissolveTrip(btn) {
+    if (!tripState || !tripState.tripId) return;
+    if (!confirm(`Hủy chuyến ${tripState.tripId}? Các đơn sẽ được tách ra (đơn hàng vẫn giữ nguyên).`)) return;
+    submitTrip(btn, []);
+  }
+
+  function submitTrip(btn, orderIds) {
+    const s = tripState;
+    const done = spinnerBtn(btn);
+    gsRun('saveTrip', { tripId: s.tripId, orderIds: orderIds, driver: s.driver, truck: s.truck,
+                        crewUp: s.crewUp, crewDown: s.crewDown, note: s.note })
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không lưu được chuyến: ' + res.error); return; }
+        if (res.deleted) {
+          tripState = null;
+          loadOrders(() => {
+            const o = orderById(currentModalOrder);
+            if (o) { renderModalOrder(o); initTripPanel(o); }
+          });
+        } else {
+          s.tripId = res.tripId;
+          s.dirty = false;
+          reloadOrdersKeepModal();
+        }
+        loadModalHistory(currentModalOrder);
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  /** Tải lại danh sách đơn rồi vẽ lại modal, giữ nguyên bản nháp chuyến / sửa đơn */
+  function reloadOrdersKeepModal() {
+    loadOrders(() => {
+      const o = orderById(currentModalOrder);
+      if (o) renderModalOrder(o);
+      if (tripState) renderTripPanel();
+    });
+  }
+
+  function addDriverUI() {
+    const name = (prompt('Tên tài xế mới:') || '').trim();
+    if (!name) return;
+    const phone = (prompt('Số điện thoại tài xế (có thể bỏ trống):') || '').trim();
+    gsRun('addDriver', name, phone).then(res => {
+      if (!res.success) { alert(res.error); return; }
+      tripMeta.drivers = res.drivers;
+      if (tripState) { tripState.driver = res.name; renderTripSelects(); markTripDirty(); }
+    }).catch(err => alert('Lỗi: ' + err.message));
+  }
+
+  function addTruckUI() {
+    const plate = (prompt('Biển số xe mới:') || '').trim();
+    if (!plate) return;
+    const cap = (prompt('Tải trọng (kg), ví dụ 1500 (có thể bỏ trống):') || '').trim();
+    if (cap && !/^\d+([.,]\d+)?$/.test(cap)) { alert(`Tải trọng không hợp lệ: "${cap}"`); return; }
+    gsRun('addTruck', plate, cap).then(res => {
+      if (!res.success) { alert(res.error); return; }
+      tripMeta.trucks = res.trucks;
+      if (tripState) { tripState.truck = res.plate; renderTripSelects(); onTripFieldChange(); }
+    }).catch(err => alert('Lỗi: ' + err.message));
+  }
+
+  // ---------- In phiếu xuất hàng gộp của chuyến (cho bốc xếp) ----------
+  function printTripSlipUI(btn) {
+    const s = tripState;
+    if (!s || !s.tripId) return;
+    if (s.dirty) { alert('Chuyến có thay đổi chưa lưu. Bấm "Lưu chuyến" trước khi in.'); return; }
+    if (editState && editState.dirty) {
+      alert(`Đơn ${editState.orderId} đang sửa chưa lưu. Bấm "Lưu đơn" hoặc "Hủy" trước khi in.`); return;
+    }
+    if (!s.driver || !s.truck) {
+      if (!confirm('Chuyến chưa chọn tài xế hoặc xe. Vẫn in phiếu xuất hàng?')) return;
+    } else if (!confirm(`${s.printCount ? 'In lại' : 'In'} phiếu xuất hàng chuyến ${s.tripId} (${s.orderIds.length} đơn)?`)) return;
+
+    const done = spinnerBtn(btn, 'Đang in...');
+    gsRun('printTripSlip', s.tripId)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không in được: ' + res.error); return; }
+        if (tripState === s) { s.printCount = res.printData.trip.printCount; updateTripHeader(); }
+        document.getElementById('printArea').innerHTML = buildTripSlipHtml(res.printData);
+        setTimeout(() => window.print(), 150);
+        loadModalHistory(currentModalOrder);
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  /**
+   * Cộng dồn số lượng theo sản phẩm (cùng mã + ĐVT) trên tất cả đơn của chuyến.
+   * parts: số lượng của từng khách (stop = số thứ tự khách trên phiếu) để bốc xếp xuống chia đúng.
+   */
+  function aggregateTripItems(orders) {
+    const map = new Map();
+    orders.forEach((o, k) => o.items.forEach(i => {
+      const key = String(i.code).trim() + '|' + (i.unit || '');
+      let a = map.get(key);
+      if (!a) {
+        a = { code: i.code, name: i.name, unit: i.unit || '', qty: 0, kg: 0, hasKg: false, missingKg: false, parts: [] };
+        map.set(key, a);
+      }
+      const q = Number(i.qty) || 0;
+      a.qty += q;
+      if (i.kg != null) { a.kg += Number(i.kg); a.hasKg = true; } else a.missingKg = true;
+      const p = a.parts.find(x => x.stop === k + 1);
+      if (p) p.qty += q; else a.parts.push({ stop: k + 1, qty: q });
+    }));
+    return Array.from(map.values()).sort((x, y) => String(x.name).localeCompare(String(y.name), 'vi'));
+  }
+
+  /** Chỉnh hàm này để khớp mẫu phiếu xuất hàng gộp của công ty */
+  function buildTripSlipHtml(d) {
+    const t = d.trip;
+    const items = aggregateTripItems(d.orders);
+    const totalQty = items.reduce((s, a) => s + a.qty, 0);
+    const totalKg = items.reduce((s, a) => s + a.kg, 0);
+    const missingKg = items.some(a => a.missingKg);
+    const orderKg = o => o.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const multi = d.orders.length > 1;
+
+    const custRows = d.orders.map((o, k) => `
+      <tr>
+        <td style="text-align:center"><b>${k + 1}</b></td>
+        <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''}</small></td>
+        <td>${esc(o.deliveryAddress)}${o.remarks ? `<br><small><i>Ghi chú: ${esc(o.remarks)}</i></small>` : ''}</td>
+        <td style="text-align:right">${fmtKg(orderKg(o))}</td>
+      </tr>`).join('');
+
+    const itemRows = items.map((a, k) => `
+      <tr>
+        <td style="text-align:center">${k + 1}</td>
+        <td>${esc(a.name)}${multi && a.parts.length
+          ? `<div class="slip-parts">${a.parts.map(p => `KH${p.stop}: ${fmtKg(p.qty)}`).join(' · ')}</div>` : ''}</td>
+        <td style="text-align:center">${esc(a.unit)}</td>
+        <td style="text-align:right"><b>${fmtKg(a.qty)}</b></td>
+        <td style="text-align:right">${a.hasKg ? fmtKg(a.kg) + (a.missingKg ? '*' : '') : '—'}</td>
+      </tr>`).join('');
+
+    return `
+      <div class="slip">
+        <div class="slip-head">
+          <div>
+            <div class="slip-company">${esc(d.companyName)}</div>
+            <div>Người lập: ${esc(d.printedBy)}</div>
+          </div>
+          <div class="slip-no">CHUYẾN<span style="font-size:18px">${esc(t.tripId)}</span></div>
+        </div>
+        <div class="slip-title">PHIẾU XUẤT HÀNG</div>
+        <div class="slip-sub">Đơn ghép: <b>${d.orders.length}</b> khách &nbsp;—&nbsp; ${fmtDateTime(new Date().toISOString())}</div>
+        ${t.printCount > 1 ? `<div class="slip-reprint">(BẢN IN LẠI - lần ${t.printCount})</div>` : ''}
+        <table class="slip-info">
+          <tr><td>Ngày giao:</td><td>${fmtDate(d.orders[0] && d.orders[0].deliveryDate)}</td></tr>
+          <tr><td>Xe:</td><td><b>${esc(t.truck || '—')}</b>${t.capacityKg ? ' · Tải trọng ' + fmtKg(t.capacityKg) + ' kg' : ''}</td></tr>
+          <tr><td>Tài xế:</td><td><b>${esc(t.driver || '—')}</b>${t.driverPhone ? ' · ' + esc(t.driverPhone) : ''}</td></tr>
+          <tr><td>Bốc xếp lên:</td><td>${esc(t.crewUp || '—')}</td></tr>
+          <tr><td>Bốc xếp xuống:</td><td>${esc(t.crewDown || '—')}</td></tr>
+          ${t.note ? `<tr><td>Ghi chú chuyến:</td><td>${esc(t.note)}</td></tr>` : ''}
+        </table>
+
+        <div class="slip-section">Khách hàng trên chuyến</div>
+        <table class="slip-items">
+          <thead><tr><th style="width:30px">KH</th><th>Khách hàng / Đơn</th><th>Địa chỉ giao</th><th style="width:60px">Số kg</th></tr></thead>
+          <tbody>${custRows}</tbody>
+        </table>
+
+        <div class="slip-section">Hàng xuất (đã cộng dồn theo sản phẩm)</div>
+        <table class="slip-items">
+          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th><th style="width:55px">Tổng SL</th><th style="width:70px">Số kg</th></tr></thead>
+          <tbody>${itemRows}</tbody>
+          <tfoot><tr>
+            <td colspan="3" style="text-align:right"><b>Tổng cộng</b>${t.capacityKg ? ` (tải trọng ${fmtKg(t.capacityKg)} kg)` : ''}</td>
+            <td style="text-align:right"><b>${fmtKg(totalQty)}</b></td>
+            <td style="text-align:right"><b>${fmtKg(totalKg)}</b></td>
+          </tr></tfoot>
+        </table>
+        ${multi ? '<div class="slip-note">KH1, KH2...: số lượng của từng khách theo bảng khách hàng ở trên.</div>' : ''}
+        ${missingKg ? '<div class="slip-note">(— hoặc *) Có sản phẩm chưa khai báo kg, không tính vào tổng kg.</div>' : ''}
+        <div class="slip-sign four">
+          <div><b>Người lập phiếu</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Thủ kho</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Bốc xếp</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Tài xế</b><small>(Ký, ghi rõ họ tên)</small></div>
+        </div>
+      </div>`;
+  }
+
+  // ---------- In phiếu giao hàng theo khách (cho tài xế) ----------
+  function printTripManifest(btn) {
+    if (!tripState || !tripState.tripId) return;
+    if (tripState.dirty) { alert('Chuyến có thay đổi chưa lưu. Bấm "Lưu chuyến" trước khi in.'); return; }
+    const done = spinnerBtn(btn, 'Đang tải...');
+    gsRun('getTripPrintData', tripState.tripId)
+      .then(d => {
+        done();
+        document.getElementById('printArea').innerHTML = buildTripManifestHtml(d);
+        setTimeout(() => window.print(), 150);
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  /** Chỉnh hàm này để khớp mẫu phiếu giao hàng theo chuyến của công ty */
+  function buildTripManifestHtml(d) {
+    const t = d.trip;
+    const kgOf = o => o.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const total = d.orders.reduce((s, o) => s + kgOf(o), 0);
+    const missing = d.orders.some(o => o.items.some(i => i.kg == null));
+    const rows = d.orders.map((o, k) => `
+      <tr>
+        <td style="text-align:center">${k + 1}</td>
+        <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''}</small></td>
+        <td>${esc(o.deliveryAddress)}</td>
+        <td>${o.items.map(i => `${esc(i.name)}: <b>${esc(i.qty)}</b> ${esc(i.unit)}`).join('<br>')}</td>
+        <td style="text-align:right">${fmtKg(kgOf(o))}</td>
+      </tr>`).join('');
+    return `
+      <div class="slip">
+        <div class="slip-head">
+          <div>
+            <div class="slip-company">${esc(d.companyName)}</div>
+            <div>Người in: ${esc(d.printedBy)}</div>
+          </div>
+          <div class="slip-no">CHUYẾN<span style="font-size:18px">${esc(t.tripId)}</span></div>
+        </div>
+        <div class="slip-title">PHIẾU GIAO HÀNG THEO CHUYẾN</div>
+        <div class="slip-sub">In lúc ${fmtDateTime(new Date().toISOString())} — ${d.orders.length} đơn</div>
+        <table class="slip-info">
+          <tr><td>Tài xế:</td><td><b>${esc(t.driver || '—')}</b>${t.driverPhone ? ' · ' + esc(t.driverPhone) : ''}</td></tr>
+          <tr><td>Xe:</td><td><b>${esc(t.truck || '—')}</b>${t.capacityKg ? ' · Tải trọng ' + fmtKg(t.capacityKg) + ' kg' : ''}</td></tr>
+          <tr><td>Bốc xếp lên:</td><td>${esc(t.crewUp || '—')}</td></tr>
+          <tr><td>Bốc xếp xuống:</td><td>${esc(t.crewDown || '—')}</td></tr>
+          ${t.note ? `<tr><td>Ghi chú:</td><td>${esc(t.note)}</td></tr>` : ''}
+        </table>
+        <table class="slip-items">
+          <thead><tr><th style="width:24px">#</th><th>Khách hàng</th><th>Địa chỉ giao</th><th>Hàng hóa</th><th style="width:60px">Số kg</th></tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr>
+            <td colspan="4" style="text-align:right"><b>Tổng khối lượng</b>${t.capacityKg ? ` (tải trọng ${fmtKg(t.capacityKg)} kg)` : ''}</td>
+            <td style="text-align:right"><b>${fmtKg(total)}</b></td>
+          </tr></tfoot>
+        </table>
+        ${missing ? '<div class="slip-note">Có sản phẩm chưa khai báo kg, không tính vào tổng kg.</div>' : ''}
+        <div class="slip-sign">
+          <div><b>Người lập phiếu</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Thủ kho</b><small>(Ký, ghi rõ họ tên)</small></div>
+          <div><b>Tài xế</b><small>(Ký, ghi rõ họ tên)</small></div>
+        </div>
+      </div>`;
+  }
+
+  // ---------- Sửa đơn ----------
+  function startEditOrder(id) {
+    const o = orderById(id);
+    if (!o) return;
+    if (!isOpenOrder(o)) { alert(`Đơn ${id} đã đóng ("${o.status}"), không sửa được.`); return; }
+    if (editState && editState.dirty && editState.orderId !== id &&
+        !confirm(`Đơn ${editState.orderId} đang sửa chưa lưu. Bỏ thay đổi để sửa đơn ${id}?`)) return;
+    const origKg = {};
+    o.items.forEach(i => { if (i.kgPerUnit != null) origKg[String(i.code)] = Number(i.kgPerUnit); });
+    editState = {
+      orderId: id, dirty: false, origKg: origKg,
+      items: o.items.map(i => ({ code: String(i.code), name: i.name, unit: i.unit || '', qty: Number(i.qty) || 0,
+                                 kgPerUnit: i.kgPerUnit != null ? Number(i.kgPerUnit) : null }))
+    };
+    document.getElementById('editOrderTitle').innerHTML = `${esc(id)} — ${esc(o.customerName)}`;
+    document.getElementById('editAddress').value = o.deliveryAddress || '';
+    document.getElementById('editDate').value = dateKey(o.deliveryDate);
+    const box = document.getElementById('modEditBox');
+    box.style.display = '';
+    renderEditItems();
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderEditItems() {
+    const body = document.getElementById('editItemsBody');
+    body.innerHTML = editState.items.map((it, i) => `
+      <tr>
+        <td>
+          <input type="text" class="form-control form-control-sm picker-field" readonly data-i="${i}"
+                 value="${escAttr(it.code + ' - ' + it.name)}" title="Chạm để đổi sản phẩm">
+          <small class="text-muted">${esc([it.unit && 'ĐVT: ' + it.unit,
+            it.kgPerUnit != null ? `${fmtKg(it.kgPerUnit)} kg/${it.unit || 'ĐVT'}` : 'chưa khai báo kg'].filter(Boolean).join(' · '))}</small>
+        </td>
+        <td><input type="number" class="form-control form-control-sm text-center px-1 edit-qty"
+                   min="1" max="9999" data-i="${i}" value="${escAttr(it.qty)}"></td>
+        <td class="text-end edit-kg" data-i="${i}"></td>
+        <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger" data-del="${i}" title="Xóa dòng">
+          <i class="bi bi-trash"></i></button></td>
+      </tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted small">Chưa có sản phẩm</td></tr>';
+
+    body.querySelectorAll('.picker-field').forEach(inp => inp.onclick = () => pickEditProduct(Number(inp.dataset.i)));
+    body.querySelectorAll('.edit-qty').forEach(inp => inp.oninput = () => {
+      if (inp.value.length > 4) inp.value = inp.value.slice(0, 4);
+      editState.items[Number(inp.dataset.i)].qty = Number(inp.value) || 0;
+      editState.dirty = true;
+      updateEditTotals();
+    });
+    body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      editState.items.splice(Number(b.dataset.del), 1);
+      editState.dirty = true;
+      renderEditItems();
+    });
+    updateEditTotals();
+  }
+
+  /** i = chỉ số dòng cần đổi sản phẩm, -1 = thêm dòng mới */
+  function pickEditProduct(i) {
+    openPicker(`Tìm sản phẩm (${acProducts.length})...`, acProducts, o => {
+      if (!editState) return;
+      const p = appData.products.find(p => `${p.code} - ${p.name}` === o.label);
+      const parts = o.label.split(' - ');
+      const code = p ? String(p.code) : parts[0];
+      // SP đã có trong đơn gốc: giữ kg đã chụp (giống cách server lưu); SP mới: kg hiện tại
+      const kg = code in editState.origKg ? editState.origKg[code] : (p && p.kg != null ? Number(p.kg) : null);
+      const it = { code: code, name: p ? p.name : (parts[1] || parts[0]), unit: p ? p.unit || '' : '', kgPerUnit: kg };
+      if (i < 0) editState.items.push(Object.assign(it, { qty: 1 }));
+      else Object.assign(editState.items[i], it);
+      editState.dirty = true;
+      renderEditItems();
+      if (i < 0) setTimeout(() => {
+        const q = document.querySelectorAll('#editItemsBody .edit-qty');
+        const last = q[q.length - 1];
+        if (last) { last.focus(); last.select(); }
+      }, 400);
+    });
+  }
+
+  function updateEditTotals() {
+    if (!editState) return;
+    let qty = 0, kg = 0, missing = false;
+    editState.items.forEach((it, i) => {
+      const k = it.kgPerUnit != null ? round2((Number(it.qty) || 0) * it.kgPerUnit) : null;
+      const cell = document.querySelector(`#editItemsBody .edit-kg[data-i="${i}"]`);
+      if (cell) cell.textContent = k != null ? fmtKg(k) : '—';
+      qty += Number(it.qty) || 0;
+      if (k != null) kg += k; else missing = true;
+    });
+    kg = round2(kg);
+    document.getElementById('editTotalQty').textContent = qty;
+    document.getElementById('editTotalKg').textContent = fmtKg(kg) + ' kg';
+
+    const o = orderById(editState.orderId);
+    const before = o ? Number(o.totalKg) || 0 : 0;
+    const diff = round2(kg - before);
+    let hint = `Khối lượng đơn: ${fmtKg(before)} kg → <b>${fmtKg(kg)} kg</b> (${diff >= 0 ? '+' : ''}${fmtKg(diff)} kg)`;
+    if (tripState && tripState.orderIds.includes(editState.orderId)) {
+      const total = tripTotalKg(), cap = tripCapacity();
+      hint += `<br>Tổng chuyến: <b>${fmtKg(total)} kg</b>` + (cap ? ` / ${fmtKg(cap)} kg ` + (total > cap
+        ? `<span class="text-danger fw-bold">(vượt ${fmtKg(total - cap)} kg)</span>`
+        : `<span class="text-success">(còn ${fmtKg(cap - total)} kg)</span>`) : '');
+    }
+    if (missing) hint += '<br><i>(—) Sản phẩm chưa khai báo kg, không tính vào tổng.</i>';
+    document.getElementById('editKgHint').innerHTML = hint;
+    if (tripState) { renderTripOrders(); renderTripWeight(); }
+  }
+
+  function cancelEditOrder() {
+    editState = null;
+    document.getElementById('modEditBox').style.display = 'none';
+    if (tripState) { renderTripOrders(); renderTripWeight(); }
+  }
+
+  function saveEditOrder(btn) {
+    const st = editState;
+    if (!st) return;
+    if (!st.items.length) { alert('Đơn hàng phải có ít nhất 1 sản phẩm.'); return; }
+    if (st.items.some(it => !(Number(it.qty) > 0))) { alert('Số lượng phải lớn hơn 0.'); return; }
+    const addr = document.getElementById('editAddress').value.trim();
+    if (!addr) { alert('Vui lòng nhập địa chỉ giao.'); return; }
+    const date = document.getElementById('editDate').value;
+    if (!date) { alert('Vui lòng chọn ngày giao.'); return; }
+
+    const done = spinnerBtn(btn);
+    gsRun('updateOrderDetails', st.orderId, {
+      deliveryAddress: addr, deliveryDate: date,
+      items: st.items.map(it => ({ productCode: it.code, productName: it.name, quantity: Number(it.qty) }))
+    }).then(res => {
+      done();
+      if (!res.success) { alert('Không lưu được đơn: ' + res.error); return; }
+      editState = null;
+      document.getElementById('modEditBox').style.display = 'none';
+      if (res.unchanged) { if (tripState) { renderTripOrders(); renderTripWeight(); } return; }
+      reloadOrdersKeepModal();
+      loadModalHistory(currentModalOrder);
+    }).catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  (function initOrderModalGuards() {
+    const modal = document.getElementById('orderDetailsModal');
+    // Đóng modal khi còn bản nháp chưa lưu -> hỏi trước
+    modal.addEventListener('hide.bs.modal', e => {
+      const dirty = (tripState && tripState.dirty) || (editState && editState.dirty);
+      if (dirty && !confirm('Có thay đổi chưa lưu (chuyến xe / sửa đơn). Đóng và bỏ thay đổi?')) e.preventDefault();
+    });
+    modal.addEventListener('hidden.bs.modal', () => { tripState = null; editState = null; });
+    // Màn hình chọn sản phẩm mở chồng lên modal đơn hàng: khi nó đóng, giữ trạng thái modal-open cho modal dưới
+    document.getElementById('pickerModal').addEventListener('hidden.bs.modal', () => {
+      if (modal.classList.contains('show')) document.body.classList.add('modal-open');
+    });
+  })();
 
   // ---------- Ghi chú đơn hàng (sheet Orders, cột G): xem + sửa ----------
   function showModalRemarks(remarks) {

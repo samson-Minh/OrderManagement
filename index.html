@@ -2,12 +2,112 @@
 <html>
 <head>
   <base target="_top">
+  <meta name="app-version" content="2026-11-30.5">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
   <?!= include('CSS'); ?>
   <script>window.INITIAL_VIEW = <?!= JSON.stringify(initialView) ?>;</script>
 </head>
 <body>
+  <!-- Canh giờ khởi động: nếu JavaScript không chạy / server không trả lời -> báo lên màn hình (xem README: Debug) -->
+  <script>
+    (function () {
+      function warn(msg) {
+        var b = document.createElement('div');
+        b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:3000;background:#ffc107;color:#000;padding:10px 14px;font-size:14px;white-space:pre-wrap';
+        b.textContent = msg;
+        document.body.appendChild(b);
+      }
+      // ---- Tự tìm dòng lỗi cú pháp trong file JavaScript ----
+      // Lỗi cú pháp làm cả file JavaScript không chạy. Lấy đúng nội dung trình duyệt nhận được,
+      // chạy lại dưới dạng file riêng (blob) để có số dòng TÍNH TỪ ĐẦU FILE JavaScript, rồi hiện các dòng quanh đó.
+      var syntaxReported = false;
+      var selfScript = document.currentScript;          // script canh giờ này — không được nhầm là file JavaScript
+      var marker = '__appJsLoaded' + ' = true';           // ghép chuỗi để script này không tự chứa dấu hiệu
+      function findAppScript() {
+        var s = document.getElementsByTagName('script');
+        for (var i = 0; i < s.length; i++) {
+          if (s[i] !== selfScript && s[i].text.indexOf(marker) > -1) return s[i];
+        }
+        return null;
+      }
+      function showSyntaxPanel(msg, text, line, col) {
+        var p = document.createElement('div');
+        p.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:4000;background:rgba(0,0,0,.6);overflow:auto;padding:20px';
+        var box = document.createElement('div');
+        box.style.cssText = 'background:#fff;max-width:1000px;margin:auto;padding:16px;border-radius:8px;font:14px/1.4 sans-serif';
+        var h = document.createElement('div');
+        h.style.cssText = 'font-weight:bold;color:#dc3545;margin-bottom:8px';
+        h.textContent = 'Lỗi cú pháp trong file JavaScript: ' + msg +
+          (line ? '  —  dòng ' + line + ', cột ' + col + ' (tính trong file JavaScript.html, dòng <script> là dòng 1)' : '');
+        box.appendChild(h);
+        if (line) {
+          var lines = text.split('\n'), out = [];
+          for (var n = Math.max(1, line - 6); n <= Math.min(lines.length, line + 4); n++) {
+            out.push((n === line ? '>> ' : '   ') + n + ': ' + lines[n - 1].replace(/\r$/, ''));
+            if (n === line) out.push('   ' + new Array(String(n).length + 3 + col).join(' ') + '^');
+          }
+          var pre = document.createElement('pre');
+          pre.style.cssText = 'background:#f8f9fa;border:1px solid #ddd;padding:8px;white-space:pre;overflow:auto;font-size:12px';
+          pre.textContent = out.join('\n');
+          box.appendChild(pre);
+        }
+        var note = document.createElement('div');
+        note.style.cssText = 'margin:8px 0 4px';
+        note.textContent = 'Toàn bộ nội dung JavaScript trình duyệt nhận được (' + text.split('\n').length +
+          ' dòng). Bấm vào ô, Ctrl+A, Ctrl+C rồi gửi cho người hỗ trợ để so với file gốc:';
+        box.appendChild(note);
+        var ta = document.createElement('textarea');
+        ta.style.cssText = 'width:100%;height:160px;font:12px monospace';
+        ta.value = text;
+        box.appendChild(ta);
+        var close = document.createElement('button');
+        close.textContent = 'Đóng';
+        close.style.cssText = 'margin-top:8px;padding:4px 16px';
+        close.onclick = function () { p.remove(); };
+        box.appendChild(close);
+        p.appendChild(box);
+        document.body.appendChild(p);
+      }
+      window.addEventListener('error', function (e) {
+        if (syntaxReported || String(e.message || '').indexOf('SyntaxError') < 0) return;
+        if (e.filename && e.filename.indexOf('blob:') === 0) return;
+        var js = findAppScript();
+        if (!js) return;
+        syntaxReported = true;
+        var text = js.text;
+        try { new Function(text); } catch (err) {
+          // Chạy lại dạng file riêng để lấy số dòng trong file (không chạy được vì lỗi cú pháp -> không có tác dụng phụ)
+          var url = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+          var done = false;
+          var onErr = function (ev) {
+            if (ev.filename !== url || done) return;
+            done = true;
+            window.removeEventListener('error', onErr);
+            showSyntaxPanel(ev.message, text, ev.lineno, ev.colno);
+          };
+          window.addEventListener('error', onErr);
+          var s = document.createElement('script');
+          s.src = url;
+          s.onerror = function () { if (!done) { done = true; showSyntaxPanel(String(err), text, 0, 0); } };
+          document.body.appendChild(s);
+          setTimeout(function () { if (!done) { done = true; showSyntaxPanel(String(err), text, 0, 0); } }, 3000);
+          return;
+        }
+        showSyntaxPanel(e.message + ' (dòng ' + e.lineno + ' của trang — nội dung JavaScript tách riêng thì không lỗi)', text, 0, 0);
+      });
+
+      setTimeout(function () {
+        if (!window.__appJsLoaded) {
+          warn('File JavaScript KHÔNG chạy được (dán thiếu / lỗi cú pháp / file tên khác "JavaScript").\n' +
+               'Bấm F12 > tab Console để xem lỗi màu đỏ.');
+        } else if (!window.__appInitDone) {
+          warn('Server chưa trả lời getInitialData sau 20 giây.\n' +
+               'Mở Apps Script > Executions để xem getInitialData đang chạy / lỗi / timeout; hoặc chạy hàm debugStartup trong trình soạn thảo.');
+        }
+      }, 20000);
+    })();
+  </script>
   <div class="d-flex" id="wrapper">
     <!-- Sidebar -->
     <div class="bg-dark text-white" id="sidebar-wrapper">
@@ -64,6 +164,13 @@
               <div class="col-md-3">
                 <button class="btn btn-secondary w-100" onclick="loadOrders()"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
               </div>
+              <div class="col-md-3 d-flex align-items-center">
+                <div class="form-check form-switch m-0">
+                  <input class="form-check-input" type="checkbox" id="showOldOrders" onchange="loadOrders()">
+                  <label class="form-check-label small" for="showOldOrders">Hiện cả đơn cũ đã đóng</label>
+                </div>
+              </div>
+              <div class="col-12 small text-muted" id="ordersLoadInfo"></div>
             </div>
           </div>
 
@@ -255,7 +362,7 @@
 
   <!-- Order Details Modal -->
   <div class="modal fade" id="orderDetailsModal" tabindex="-1">
-    <div class="modal-dialog modal-lg">
+    <div class="modal-dialog modal-xl modal-fullscreen-md-down">
       <div class="modal-content">
         <div class="modal-header">
           <h5 class="modal-title">Chi Tiết Đơn Hàng: <span id="modalOrderId"></span></h5>
@@ -300,13 +407,149 @@
             </div>
           </div>
 
-          <h6>Products</h6>
-          <table class="table table-bordered align-middle">
-            <thead class="table-light">
-              <tr><th>Product</th><th style="width:120px">Số Lượng</th></tr>
-            </thead>
-            <tbody id="modItemsBody"></tbody>
-          </table>
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <h6 class="mb-0">Sản Phẩm</h6>
+            <button type="button" class="btn btn-sm btn-outline-primary" id="modEditOrderBtn"
+                    onclick="startEditOrder(currentModalOrder)"><i class="bi bi-pencil-square"></i> Sửa đơn</button>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-bordered table-sm align-middle">
+              <thead class="table-light">
+                <tr><th>Sản phẩm</th><th class="text-center" style="width:70px">ĐVT</th>
+                    <th class="text-end" style="width:90px">Số Lượng</th><th class="text-end" style="width:110px">Số kg</th></tr>
+              </thead>
+              <tbody id="modItemsBody"></tbody>
+              <tfoot id="modItemsFoot"></tfoot>
+            </table>
+          </div>
+
+          <!-- SỬA ĐƠN (đơn đang xem, hoặc đơn khác trong chuyến) -->
+          <div class="card border-primary mb-3" id="modEditBox" style="display:none">
+            <div class="card-header bg-primary-subtle">
+              <strong><i class="bi bi-pencil-square"></i> Sửa đơn <span id="editOrderTitle"></span></strong>
+            </div>
+            <div class="card-body">
+              <div class="row g-2 mb-2">
+                <div class="col-md-8">
+                  <label class="form-label small fw-bold mb-1" for="editAddress">Địa chỉ giao</label>
+                  <input type="text" class="form-control form-control-sm" id="editAddress" maxlength="300"
+                         oninput="if (editState) editState.dirty = true">
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label small fw-bold mb-1" for="editDate">Ngày giao</label>
+                  <input type="date" class="form-control form-control-sm" id="editDate"
+                         onchange="if (editState) editState.dirty = true">
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-2">
+                  <thead class="table-light">
+                    <tr><th>Sản phẩm</th><th class="text-center" style="width:90px">SL</th>
+                        <th class="text-end" style="width:100px">Số kg</th><th style="width:44px"></th></tr>
+                  </thead>
+                  <tbody id="editItemsBody"></tbody>
+                  <tfoot>
+                    <tr>
+                      <td><button type="button" class="btn btn-sm btn-outline-primary" onclick="pickEditProduct(-1)">
+                        <i class="bi bi-plus-lg"></i> Thêm sản phẩm</button></td>
+                      <td class="text-center fw-bold" id="editTotalQty"></td>
+                      <td class="text-end fw-bold text-nowrap" id="editTotalKg"></td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <div class="small mb-2" id="editKgHint"></div>
+              <div class="text-end">
+                <button type="button" class="btn btn-sm btn-secondary me-1" onclick="cancelEditOrder()">Hủy</button>
+                <button type="button" class="btn btn-sm btn-primary" id="editSaveBtn" onclick="saveEditOrder(this)">
+                  <i class="bi bi-check-lg"></i> Lưu đơn</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- CHUYẾN XE / GHÉP ĐƠN (loại xe không đi luồng in phiếu + kiểm hàng, vd XE_NHA) -->
+          <div class="card border-success mb-3" id="modTripBox" style="display:none">
+            <div class="card-header bg-success-subtle d-flex flex-wrap align-items-center gap-2">
+              <strong><i class="bi bi-truck"></i> Chuyến Xe / Ghép Đơn</strong>
+              <span id="tripIdBadge"></span>
+              <span id="tripDirtyBadge" class="badge bg-warning text-dark" style="display:none">Chưa lưu</span>
+              <div class="ms-auto d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-sm btn-primary" id="tripPrintBtn" onclick="printTripSlipUI(this)"
+                        title="Phiếu xuất hàng gộp số lượng theo sản phẩm, cho bốc xếp">
+                  <i class="bi bi-printer"></i> In phiếu xuất hàng</button>
+                <button type="button" class="btn btn-sm btn-outline-dark" id="tripDeliveryBtn" onclick="printTripManifest(this)"
+                        title="Phiếu giao hàng chia theo từng khách, cho tài xế">
+                  <i class="bi bi-signpost-split"></i> Phiếu giao theo khách</button>
+                <button type="button" class="btn btn-sm btn-outline-danger" id="tripDissolveBtn" onclick="dissolveTrip(this)">
+                  <i class="bi bi-x-circle"></i> Hủy chuyến</button>
+                <button type="button" class="btn btn-sm btn-success" id="tripSaveBtn" onclick="saveTripUI(this)">
+                  <i class="bi bi-save"></i> Lưu chuyến</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="row g-2 mb-3">
+                <div class="col-md-4">
+                  <label class="form-label small fw-bold mb-1" for="tripDriver">Tài xế</label>
+                  <div class="input-group input-group-sm">
+                    <select class="form-select" id="tripDriver" onchange="onTripFieldChange()"></select>
+                    <button type="button" class="btn btn-outline-secondary" title="Thêm tài xế" onclick="addDriverUI()">
+                      <i class="bi bi-person-plus"></i></button>
+                  </div>
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label small fw-bold mb-1" for="tripTruck">Xe (biển số · tải trọng)</label>
+                  <div class="input-group input-group-sm">
+                    <select class="form-select" id="tripTruck" onchange="onTripFieldChange()"></select>
+                    <button type="button" class="btn btn-outline-secondary" title="Thêm xe" onclick="addTruckUI()">
+                      <i class="bi bi-plus-lg"></i></button>
+                  </div>
+                </div>
+                <div class="col-md-4">
+                  <label class="form-label small fw-bold mb-1" for="tripNote">Ghi chú chuyến (tuyến đường...)</label>
+                  <input type="text" class="form-control form-control-sm" id="tripNote" maxlength="300"
+                         oninput="onTripFieldChange(true)">
+                </div>
+              </div>
+
+              <div class="row g-2 mb-1">
+                <div class="col-md-6">
+                  <div class="small fw-bold mb-1"><i class="bi bi-arrow-up-circle text-success"></i>
+                    Bốc xếp LÊN (<span id="tripUpCount">0</span>)</div>
+                  <div class="trip-crew" id="tripCrewUp"></div>
+                </div>
+                <div class="col-md-6">
+                  <div class="small fw-bold mb-1"><i class="bi bi-arrow-down-circle text-danger"></i>
+                    Bốc xếp XUỐNG (<span id="tripDownCount">0</span>)</div>
+                  <div class="trip-crew" id="tripCrewDown"></div>
+                </div>
+              </div>
+              <div class="small text-muted mb-3" id="tripCrewHint"></div>
+
+              <h6 class="mb-2">Đơn trong chuyến</h6>
+              <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-2">
+                  <thead class="table-light">
+                    <tr><th>Đơn</th><th>Khách hàng / Địa chỉ</th><th>Trạng thái</th>
+                        <th class="text-end">Số kg</th><th style="width:90px"></th></tr>
+                  </thead>
+                  <tbody id="tripOrdersBody"></tbody>
+                </table>
+              </div>
+              <div id="tripWeight" class="mb-3"></div>
+
+              <h6 class="mb-2">Thêm đơn của khách khác vào chuyến</h6>
+              <div class="d-flex flex-wrap gap-2 mb-2">
+                <input type="search" class="form-control form-control-sm trip-cand-search" id="tripCandSearch"
+                       placeholder="Tìm mã đơn, khách hàng, địa chỉ..." oninput="renderTripCandidates()">
+                <div class="form-check form-switch m-0 align-self-center">
+                  <input class="form-check-input" type="checkbox" id="tripSameDay" checked onchange="renderTripCandidates()">
+                  <label class="form-check-label small" for="tripSameDay">Cùng ngày giao</label>
+                </div>
+              </div>
+              <div class="list-group trip-cands" id="tripCandList"></div>
+            </div>
+          </div>
 
           <hr>
           <h6>Cập Nhật Trạng Thái</h6>

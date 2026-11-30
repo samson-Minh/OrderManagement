@@ -1,6 +1,10 @@
 // Code.gs
 
 // ================== CẤU HÌNH ==================
+// Phiên bản code. PHẢI giống APP_VERSION trong JavaScript.html và <meta name="app-version"> trong Index.html.
+// Lệch nhau = chưa dán đủ / chưa deploy bản mới -> màn hình báo đỏ ngay khi mở app.
+const APP_VERSION = '2026-11-30.5';
+
 const CFG = {
   PRINT_VEHICLES: ['XE_KHACH'],           // Loại xe cần in phiếu xuất hàng + giao người kiểm hàng
   ST_NEW_XE_NHA: 'Chờ Điều Phối',
@@ -12,6 +16,7 @@ const CFG = {
   ST_CANCEL: 'Hủy',
   CHK_AVAILABLE: 'Available',
   CHK_OFF: 'Off',
+  ORDER_DAYS: 30,                         // Báo Cáo: đơn đã đóng (Đã In Hóa Đơn / Hủy) cũ hơn số ngày này không tải (bật "Hiện cả đơn cũ" để xem)
   DEFAULT_COMPANY: 'Cơ Sở Phúc Đạt'           // Hoặc thêm dòng [Company | Tên công ty] vào sheet Settings
 };
 
@@ -23,9 +28,10 @@ const OC = {
   CHECKER: 12,      // L: Email người kiểm hàng
   PRINT_COUNT: 13,  // M: Số lần in phiếu
   CREW_UP: 14,      // N: Bốc xếp lên (danh sách của lần in / in lại gần nhất)
-  CREW_DOWN: 15     // O: Bốc xếp xuống (danh sách của lần in / in lại gần nhất)
+  CREW_DOWN: 15,    // O: Bốc xếp xuống (danh sách của lần in / in lại gần nhất)
+  TRIP: 16          // P: Mã chuyến xe (ghép đơn XE_NHA...), trống = chưa ghép
 };
-const ORDER_COLS = 15;
+const ORDER_COLS = 16;
 
 // Sheet Products: A Mã | B Tên | C Mô tả | D ĐVT | E Kg/ĐVT
 const PRODUCT_COLS = 5;
@@ -41,6 +47,17 @@ const CREW_UP = 'Lên';
 const CREW_DOWN = 'Xuống';
 // Sheet NhanVienBocXep: A Tên | B Ghi chú   (danh sách nhân viên để chọn)
 const CREW_STAFF_SHEET = 'NhanVienBocXep';
+
+// Sheet ChuyenXe: A Mã Chuyến | B Ngày Tạo | C Tài Xế | D Xe | E Bốc Xếp Lên | F Bốc Xếp Xuống | G Ghi Chú
+//                 | H Cập Nhật | I Người Cập Nhật | J Số Lần In (phiếu xuất hàng gộp của chuyến)
+const TRIP_SHEET = 'ChuyenXe';
+const TC = { ID: 1, CREATED: 2, DRIVER: 3, TRUCK: 4, CREW_UP: 5, CREW_DOWN: 6, NOTE: 7, UPDATED: 8, UPDATED_BY: 9, PRINT_COUNT: 10 };
+const TRIP_COLS = 10;
+const TRIP_HEADERS = ['Mã Chuyến', 'Ngày Tạo', 'Tài Xế', 'Xe', 'Bốc Xếp Lên', 'Bốc Xếp Xuống', 'Ghi Chú', 'Cập Nhật', 'Người Cập Nhật', 'Số Lần In'];
+// Sheet TaiXe: A Tên | B SĐT | C Ghi chú
+const DRIVER_SHEET = 'TaiXe';
+// Sheet Xe: A Biển số | B Tải trọng (kg) | C Ghi chú
+const TRUCK_SHEET = 'Xe';
 
 // ================== 1. WEB APP ==================
 function doGet(e) {
@@ -210,8 +227,10 @@ function getInitialData() {
     statuses: settingsData.filter(r => r[0] === 'Status').map(r => r[1]),
     currentUser: currentUser_(),
     isAdmin: isAdmin_(),
+    appVersion: APP_VERSION,
     cfg: {
       printVehicles: CFG.PRINT_VEHICLES,
+      stNewXeNha: CFG.ST_NEW_XE_NHA,
       stNewXeKhach: CFG.ST_NEW_XE_KHACH, stWaitLoad: CFG.ST_WAIT_LOAD, stLoading: CFG.ST_LOADING,
       stDone: CFG.ST_DONE, stCancel: CFG.ST_CANCEL
     }
@@ -286,6 +305,9 @@ function readPrintData_(orderId) {
   const checkerEmail = row[OC.CHECKER - 1];
   const chk = checkerEmail ? findChecker_(checkerEmail) : null;
 
+  const tripId = String(row[OC.TRIP - 1] || '').trim();
+  const trip = tripId ? readTrip_(tripId) : null;
+
   return {
     rowIndex: r,
     data: {
@@ -305,6 +327,10 @@ function readPrintData_(orderId) {
       printCount: Number(row[OC.PRINT_COUNT - 1] || 0),
       crewUp: String(row[OC.CREW_UP - 1] || ''),
       crewDown: String(row[OC.CREW_DOWN - 1] || ''),
+      tripId: trip ? tripId : '',
+      driver: trip ? trip.driver : '',
+      truck: trip ? trip.truck : '',
+      tripCrew: trip ? { up: trip.crewUp, down: trip.crewDown } : null,
       items: getOrderItems_(orderId).map(i => {
         const p = pm[String(i.code).trim()] || {};
         // Ưu tiên kg đã chụp lúc tạo đơn; đơn cũ (chưa có) thì lấy kg hiện tại của sản phẩm
@@ -333,8 +359,9 @@ function printOrder(orderId) {
     sh.getRange(p.rowIndex, OC.PRINT_COUNT).setValue(cnt);
 
     // Mỗi lần in / in lại: lấy danh sách bốc xếp MỚI NHẤT của LOẠI XE của đơn và lưu vào đơn
-    // (cột N, O = danh sách của lần in gần nhất)
-    const crew = crewForVehicle_(p.data.vehicleType);
+    // (cột N, O = danh sách của lần in gần nhất). Đơn đã ghép chuyến -> dùng bốc xếp của chuyến.
+    const tc = p.data.tripCrew;
+    const crew = tc && (tc.up.length || tc.down.length) ? tc : crewForVehicle_(p.data.vehicleType);
     p.data.crewUp = crew.up.join(', ');
     p.data.crewDown = crew.down.join(', ');
     sh.getRange(p.rowIndex, OC.CREW_UP, 1, 2).setValues([[p.data.crewUp, p.data.crewDown]]);
@@ -558,6 +585,279 @@ function saveProductKg(list) {
     sh.getRange(2, 5, n, 1).setValues(kgCol);
     if (!String(sh.getRange(1, 5).getValue()).trim()) sh.getRange(1, 5).setValue('Kg/ĐVT').setFontWeight('bold');
     return { success: true, changed };
+  });
+}
+
+// ================== 5d. CHUYẾN XE / GHÉP ĐƠN ==================
+/*
+ * Xe nhà (XE_NHA... = loại xe KHÔNG nằm trong CFG.PRINT_VEHICLES) có thể chở nhiều đơn của nhiều khách
+ * trên cùng tuyến. Một "chuyến" gom các đơn đó lại, kèm tài xế, xe (biển số) và bốc xếp.
+ * - Sheet ChuyenXe: thông tin chuyến.
+ * - Orders cột P: mã chuyến của từng đơn (nguồn sự thật cho "đơn nào thuộc chuyến nào").
+ * - In phiếu đơn trong chuyến: dùng bốc xếp của chuyến (nếu chuyến có chọn), thay vì danh sách theo loại xe.
+ */
+function simpleSheet_(name, headers) {
+  const ss = ss_();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  }
+  ensureCols_(sh, headers.length);
+  return sh;
+}
+
+function tripSheet_() {
+  const sh = simpleSheet_(TRIP_SHEET, TRIP_HEADERS);
+  // Sheet tạo từ bản trước chưa có cột J
+  if (!String(sh.getRange(1, TC.PRINT_COUNT).getValue()).trim()) {
+    sh.getRange(1, TC.PRINT_COUNT).setValue(TRIP_HEADERS[TC.PRINT_COUNT - 1]).setFontWeight('bold');
+  }
+  return sh;
+}
+function driverSheet_() { return simpleSheet_(DRIVER_SHEET, ['Tên', 'SĐT', 'Ghi Chú']); }
+function truckSheet_() { return simpleSheet_(TRUCK_SHEET, ['Biển Số', 'Tải Trọng (kg)', 'Ghi Chú']); }
+
+function splitNames_(s) { return uniqNames_(String(s || '').split(',')); }
+
+function readDrivers_() {
+  const sh = driverSheet_();
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+    .filter(r => String(r[0]).trim())
+    .map(r => ({ name: String(r[0]).trim(), phone: String(r[1] || '').trim() }));
+}
+
+function readTrucks_() {
+  const sh = truckSheet_();
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+    .filter(r => String(r[0]).trim())
+    .map(r => ({ plate: String(r[0]).trim(), capacityKg: parseKg_(r[1]), note: String(r[2] || '').trim() }));
+}
+
+function readTrip_(tripId) {
+  const id = String(tripId || '').trim();
+  if (!id) return null;
+  const sh = tripSheet_();
+  if (sh.getLastRow() < 2) return null;
+  const cell = sh.getRange(2, 1, sh.getLastRow() - 1, 1).createTextFinder(id).matchEntireCell(true).findNext();
+  if (!cell) return null;
+  const r = sh.getRange(cell.getRow(), 1, 1, TRIP_COLS).getValues()[0];
+  return {
+    row: cell.getRow(), tripId: id,
+    driver: String(r[TC.DRIVER - 1] || '').trim(), truck: String(r[TC.TRUCK - 1] || '').trim(),
+    crewUp: splitNames_(r[TC.CREW_UP - 1]), crewDown: splitNames_(r[TC.CREW_DOWN - 1]),
+    note: String(r[TC.NOTE - 1] || ''),
+    updatedAt: toIso(r[TC.UPDATED - 1]), updatedBy: String(r[TC.UPDATED_BY - 1] || ''),
+    printCount: Number(r[TC.PRINT_COUNT - 1] || 0)
+  };
+}
+
+/** Mã chuyến CX-00001... Không tái sử dụng mã của chuyến đã hủy. Gọi khi đang giữ lock. */
+function nextTripId_(tsh) {
+  let max = 0;
+  if (tsh.getLastRow() > 1) {
+    tsh.getRange(2, 1, tsh.getLastRow() - 1, 1).getValues().forEach(r => {
+      const m = String(r[0]).match(/CX-(\d+)/);
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    });
+  }
+  const props = PropertiesService.getScriptProperties();
+  const n = Math.max(max, Number(props.getProperty('TRIP_SEQ') || 0)) + 1;
+  props.setProperty('TRIP_SEQ', String(n));
+  return 'CX-' + String(n).padStart(5, '0');
+}
+
+/** Mã đơn thuộc chuyến, theo thứ tự trên sheet Orders */
+function tripOrderIds_(tripId) {
+  const osh = ss_().getSheetByName('Orders');
+  if (osh.getLastRow() < 2) return [];
+  return osh.getRange(2, 1, osh.getLastRow() - 1, ORDER_COLS).getValues()
+    .filter(r => r[0] && String(r[OC.TRIP - 1] || '').trim() === tripId)
+    .map(r => String(r[0]).trim());
+}
+
+/** Danh mục cho khung Chuyến Xe: tài xế, xe, nhân viên bốc xếp, bốc xếp mặc định theo loại xe */
+function getTripMeta() {
+  const all = readCrewAll_();
+  const crewByVehicle = {};
+  vehicleList_().forEach(v => {
+    const c = all[vehKey_(v)] || all[CREW_ANY_VEHICLE];
+    crewByVehicle[vehKey_(v)] = c ? { up: c.up.slice(), down: c.down.slice() } : { up: [], down: [] };
+  });
+  return { drivers: readDrivers_(), trucks: readTrucks_(), staff: readCrewStaff_(), crewByVehicle };
+}
+
+function getTrip(tripId) {
+  const t = readTrip_(tripId);
+  if (!t) return null;
+  delete t.row;
+  t.orderIds = tripOrderIds_(t.tripId);
+  return t;
+}
+
+/**
+ * Tạo / cập nhật chuyến. t = {tripId?, orderIds[], driver, truck, crewUp[], crewDown[], note}
+ * - tripId trống: tạo chuyến mới.
+ * - orderIds rỗng với chuyến đã có: hủy chuyến (bỏ mã chuyến khỏi các đơn, xóa dòng ChuyenXe).
+ * Đơn mới thêm phải: còn mở, không phải loại xe in phiếu (XE_KHACH), chưa thuộc chuyến khác.
+ */
+function saveTrip(t) {
+  return withLock_(() => {
+    t = t || {};
+    const ids = uniqNames_(t.orderIds);
+    let tripId = String(t.tripId || '').trim();
+    const trip = tripId ? readTrip_(tripId) : null;
+    if (tripId && !trip) throw new Error('Không tìm thấy chuyến ' + tripId + ' (có thể đã bị hủy). Đóng và mở lại đơn.');
+    if (!ids.length && !trip) throw new Error('Chuyến chưa có đơn nào');
+
+    const osh = ss_().getSheetByName('Orders');
+    ensureCols_(osh, ORDER_COLS);
+    const data = osh.getLastRow() > 1 ? osh.getRange(2, 1, osh.getLastRow() - 1, ORDER_COLS).getValues() : [];
+    const rowOf = {};
+    data.forEach((r, i) => { if (r[0]) rowOf[String(r[0]).trim()] = i; });
+    const tripOf = i => String(data[i][OC.TRIP - 1] || '').trim();
+    const prevIds = tripId ? Object.keys(rowOf).filter(id => tripOf(rowOf[id]) === tripId) : [];
+
+    ids.forEach(id => {
+      const i = rowOf[id];
+      if (i == null) throw new Error('Không tìm thấy đơn ' + id);
+      if (prevIds.indexOf(id) > -1) return; // đã nằm trong chuyến này
+      const r = data[i], st = r[OC.STATUS - 1], cur = tripOf(i);
+      if (cur) throw new Error(`Đơn ${id} đã thuộc chuyến ${cur}. Bỏ đơn khỏi chuyến đó trước.`);
+      if ([CFG.ST_DONE, CFG.ST_CANCEL].indexOf(st) > -1) throw new Error(`Đơn ${id} đã đóng ("${st}"), không ghép được`);
+      if (isPrintVehicle_(r[OC.VEHICLE - 1])) {
+        throw new Error(`Đơn ${id} đi ${r[OC.VEHICLE - 1]} (in phiếu + kiểm hàng), không ghép chuyến được`);
+      }
+    });
+
+    const clip = (v, n) => String(v == null ? '' : v).trim().substring(0, n);
+    const driver = clip(t.driver, 100), truck = clip(t.truck, 50), note = clip(t.note, 300);
+    const up = uniqNames_(t.crewUp).join(', '), down = uniqNames_(t.crewDown).join(', ');
+    const now = new Date(), user = currentUser_() || 'Unknown User';
+    const tsh = tripSheet_();
+    const col = data.map(r => [r[OC.TRIP - 1]]);
+    const hist = (id, msg) => { const st = data[rowOf[id]][OC.STATUS - 1]; recordStatusHistory(id, st, st, msg); };
+
+    if (!ids.length) { // hủy chuyến
+      prevIds.forEach(id => { col[rowOf[id]][0] = ''; hist(id, `Hủy chuyến ${tripId}`); });
+      if (data.length) osh.getRange(2, OC.TRIP, data.length, 1).setValues(col);
+      tsh.deleteRow(trip.row);
+      return { success: true, tripId: '', deleted: true };
+    }
+
+    const isNew = !trip;
+    if (isNew) {
+      tripId = nextTripId_(tsh);
+      tsh.appendRow([tripId, now, driver, truck, up, down, note, now, user, 0]);
+    } else {
+      tsh.getRange(trip.row, TC.DRIVER, 1, 7).setValues([[driver, truck, up, down, note, now, user]]);
+    }
+
+    const info = [driver && 'Tài xế: ' + driver, truck && 'Xe: ' + truck].filter(Boolean).join(', ');
+    const added = ids.filter(id => prevIds.indexOf(id) < 0);
+    const removed = prevIds.filter(id => ids.indexOf(id) < 0);
+    added.forEach(id => { col[rowOf[id]][0] = tripId; hist(id, `Ghép vào chuyến ${tripId}` + (info ? ` (${info})` : '')); });
+    removed.forEach(id => { col[rowOf[id]][0] = ''; hist(id, `Tách khỏi chuyến ${tripId}`); });
+    if (!isNew && (trip.driver !== driver || trip.truck !== truck)) {
+      ids.filter(id => added.indexOf(id) < 0)
+        .forEach(id => hist(id, `Cập nhật chuyến ${tripId}: ${info || '(chưa có tài xế / xe)'}`));
+    }
+    if (added.length || removed.length) osh.getRange(2, OC.TRIP, data.length, 1).setValues(col);
+    return { success: true, tripId, isNew, added, removed };
+  });
+}
+
+/** Dữ liệu in của chuyến: thông tin chuyến + dữ liệu in từng đơn (theo thứ tự trên sheet Orders) */
+function tripPrintData_(t) {
+  const truck = readTrucks_().find(x => x.plate === t.truck);
+  const driver = readDrivers_().find(x => x.name === t.driver);
+  return {
+    companyName: getCompanyName_(),
+    printedBy: currentUser_(),
+    trip: {
+      tripId: t.tripId, driver: t.driver, driverPhone: driver ? driver.phone : '',
+      truck: t.truck, capacityKg: truck ? truck.capacityKg : null,
+      crewUp: t.crewUp.join(', '), crewDown: t.crewDown.join(', '), note: t.note,
+      printCount: t.printCount
+    },
+    orders: tripOrderIds_(t.tripId).map(id => readPrintData_(id).data)
+  };
+}
+
+/** Phiếu giao hàng theo khách (cho tài xế). Chỉ đọc, không tăng bộ đếm in */
+function getTripPrintData(tripId) {
+  const t = readTrip_(tripId);
+  if (!t) throw new Error('Không tìm thấy chuyến ' + tripId);
+  return tripPrintData_(t);
+}
+
+/**
+ * In / in lại PHIẾU XUẤT HÀNG GỘP của chuyến (giống phiếu XE_KHACH, nhưng cộng dồn số lượng
+ * theo sản phẩm để bốc xếp lấy hàng 1 lần cho cả chuyến).
+ * - Tăng bộ đếm in của chuyến (ChuyenXe cột J), ghi lịch sử vào từng đơn.
+ * - Bốc xếp: của chuyến; chuyến chưa chọn -> lấy danh sách MỚI NHẤT theo loại xe (như in phiếu XE_KHACH).
+ *   Danh sách dùng để in được lưu vào cột N, O của từng đơn trong chuyến.
+ * - Không đổi trạng thái đơn (đơn xe nhà vẫn cập nhật trạng thái thủ công).
+ */
+function printTripSlip(tripId) {
+  return withLock_(() => {
+    const t = readTrip_(tripId);
+    if (!t) throw new Error('Không tìm thấy chuyến ' + tripId + ' (có thể đã bị hủy)');
+    const data = tripPrintData_(t);
+    if (!data.orders.length) throw new Error('Chuyến ' + t.tripId + ' chưa có đơn nào');
+
+    let up = t.crewUp, down = t.crewDown;
+    if (!up.length && !down.length) {
+      const c = crewForVehicle_(data.orders[0].vehicleType);
+      up = c.up; down = c.down;
+    }
+    data.trip.crewUp = up.join(', ');
+    data.trip.crewDown = down.join(', ');
+
+    const cnt = t.printCount + 1;
+    tripSheet_().getRange(t.row, TC.PRINT_COUNT).setValue(cnt);
+    data.trip.printCount = cnt;
+
+    const osh = ss_().getSheetByName('Orders');
+    data.orders.forEach(o => {
+      const r = findOrderRow_(osh, o.orderId);
+      if (r) osh.getRange(r, OC.CREW_UP, 1, 2).setValues([[data.trip.crewUp, data.trip.crewDown]]);
+      recordStatusHistory(o.orderId, o.status, o.status,
+        `${cnt > 1 ? 'In lại' : 'In'} phiếu xuất hàng chuyến ${t.tripId} (lần ${cnt})`);
+    });
+    return { success: true, printData: data };
+  });
+}
+
+/** Thêm tài xế vào sheet TaiXe */
+function addDriver(name, phone) {
+  return withLock_(() => {
+    const n = String(name || '').trim().substring(0, 100);
+    if (!n) throw new Error('Tên tài xế trống');
+    const list = readDrivers_();
+    if (list.some(d => d.name.toLowerCase() === n.toLowerCase())) throw new Error(`Tài xế "${n}" đã có trong danh sách`);
+    const p = String(phone || '').trim().substring(0, 30);
+    const sh = driverSheet_();
+    sh.getRange(sh.getLastRow() + 1, 1, 1, 3).setValues([[n, p ? "'" + p : '', '']]); // ' giữ số 0 đầu
+    return { success: true, name: n, drivers: list.concat([{ name: n, phone: p }]) };
+  });
+}
+
+/** Thêm xe vào sheet Xe */
+function addTruck(plate, capacityKg) {
+  return withLock_(() => {
+    const p = String(plate || '').trim().toUpperCase().substring(0, 50);
+    if (!p) throw new Error('Biển số trống');
+    const list = readTrucks_();
+    if (list.some(x => x.plate.toUpperCase() === p)) throw new Error(`Xe "${p}" đã có trong danh sách`);
+    const raw = String(capacityKg == null ? '' : capacityKg).trim();
+    const cap = parseKg_(raw);
+    if (raw && cap == null) throw new Error(`Tải trọng không hợp lệ: "${raw}"`);
+    const sh = truckSheet_();
+    sh.getRange(sh.getLastRow() + 1, 1, 1, 3).setValues([[p, cap == null ? '' : cap, '']]);
+    return { success: true, plate: p, trucks: list.concat([{ plate: p, capacityKg: cap, note: '' }]) };
   });
 }
 
@@ -788,34 +1088,85 @@ function reassignOrder(orderId, setOldOff) {
 }
 
 // ================== 7. DASHBOARD ==================
-function getOrders() {
+/** Giá trị ô -> kiểu gửi được qua google.script.run (Date trong kết quả làm cả kết quả thành null) */
+function plain_(v) { return v instanceof Date ? v.toISOString() : v; }
+
+function timeOf_(v) {
+  if (v instanceof Date) return v.getTime();
+  const t = new Date(v).getTime();
+  return isNaN(t) ? 0 : t;
+}
+
+/** Danh sách đơn (dùng nội bộ, vd màn hình Kiểm Hàng): mặc định bỏ đơn đã đóng cũ */
+function getOrders(opts) {
+  return getOrdersData(opts).orders;
+}
+
+/**
+ * Cho màn hình Báo Cáo / Cập Nhật Trạng Thái.
+ * opts.all = false (mặc định): chỉ tải đơn còn mở + đơn đã đóng cập nhật trong CFG.ORDER_DAYS ngày gần đây.
+ * Trả về {orders, hidden (số đơn cũ không tải), total, ms}
+ */
+function getOrdersData(opts) {
+  opts = opts || {};
+  const t0 = Date.now();
   const ss = ss_();
   const ordersSheet = ss.getSheetByName('Orders');
   const itemsSheet = ss.getSheetByName('Order_Items');
-  if (ordersSheet.getLastRow() <= 1) return [];
+  if (ordersSheet.getLastRow() <= 1) return { orders: [], hidden: 0, total: 0, ms: 0 };
 
   const ordersData = ordersSheet.getRange(2, 1, ordersSheet.getLastRow() - 1, ORDER_COLS).getValues();
-  const itemsData = itemsSheet.getLastRow() > 1 ? itemsSheet.getRange(2, 1, itemsSheet.getLastRow() - 1, 4).getValues() : [];
+  const itemsData = itemsSheet.getLastRow() > 1 ? itemsSheet.getRange(2, 1, itemsSheet.getLastRow() - 1, ITEM_COLS).getValues() : [];
+  const pm = productMap_();
+  const tRead = Date.now();
+
+  const closed = [CFG.ST_DONE, CFG.ST_CANCEL];
+  const cutoff = Date.now() - CFG.ORDER_DAYS * 86400000;
+  const all = ordersData.filter(row => row[0]);
+  const keep = opts.all ? all : all.filter(row =>
+    closed.indexOf(row[OC.STATUS - 1]) < 0 ||
+    timeOf_(row[OC.UPDATED - 1] || row[OC.CREATED - 1]) >= cutoff);
+  const keepIds = {};
+  keep.forEach(row => { keepIds[String(row[0])] = true; });
 
   const itemsMap = {};
   itemsData.forEach(row => {
+    if (!keepIds[String(row[0])]) return;         // chỉ dựng dòng hàng của đơn được tải
     if (!itemsMap[row[0]]) itemsMap[row[0]] = [];
-    itemsMap[row[0]].push({ code: row[1], name: row[2], qty: row[3] });
+    const p = pm[String(row[1]).trim()] || {};
+    // Ưu tiên kg đã chụp lúc tạo đơn; đơn cũ (chưa có) thì lấy kg hiện tại của sản phẩm
+    const snap = parseKg_(row[4]);
+    const kgPerUnit = snap != null ? snap : (p.kg != null ? p.kg : null);
+    const qty = Number(row[3]) || 0;
+    itemsMap[row[0]].push({
+      code: plain_(row[1]), name: plain_(row[2]), qty: plain_(row[3]), unit: plain_(p.unit || ''), kgPerUnit: kgPerUnit,
+      kg: kgPerUnit != null ? Math.round(qty * kgPerUnit * 100) / 100 : null
+    });
   });
 
-  return ordersData.filter(row => row[0]).map(row => {
-    const oId = row[0];
-    const items = itemsMap[oId] || [];
+  const orders = keep.map(row => {
+    const oId = String(row[0]);
+    const items = itemsMap[row[0]] || [];
+    const totalKg = items.reduce((s, i) => s + (i.kg != null ? i.kg : 0), 0);
     return {
-      orderId: oId, createdDate: toIso(row[1]), customerName: String(row[2]), vehicleType: row[3],
-      deliveryAddress: row[4], deliveryDate: toIso(row[5]), remarks: row[6], status: row[7],
-      lastUpdated: toIso(row[8]), updatedBy: row[9],
-      dailyNo: row[OC.DAILY_NO - 1], checker: row[OC.CHECKER - 1], printCount: Number(row[OC.PRINT_COUNT - 1] || 0),
+      orderId: oId, createdDate: toIso(row[1]), customerName: String(row[2]), vehicleType: plain_(row[3]),
+      deliveryAddress: plain_(row[4]), deliveryDate: toIso(row[5]), remarks: plain_(row[6]), status: plain_(row[7]),
+      lastUpdated: toIso(row[8]), updatedBy: plain_(row[9]),
+      dailyNo: plain_(row[OC.DAILY_NO - 1]), checker: plain_(row[OC.CHECKER - 1]), printCount: Number(row[OC.PRINT_COUNT - 1] || 0),
       totalItems: items.reduce((sum, item) => sum + Number(item.qty), 0),
       productSummary: items.map(i => `${i.name} (x${i.qty})`).join(', '),
+      totalKg: Math.round(totalKg * 100) / 100,
+      missingKg: items.some(i => i.kg == null),
+      tripId: String(row[OC.TRIP - 1] || '').trim(),
       items: items
     };
   }).reverse();
+
+  const ms = Date.now() - t0;
+  // Xem ở Apps Script > Executions để biết chậm do đọc sheet hay do số lượng đơn
+  console.log(`getOrdersData: ${ordersData.length} dòng Orders, ${itemsData.length} dòng Order_Items, ` +
+    `tải ${orders.length}/${all.length} đơn, đọc sheet ${tRead - t0}ms, tổng ${ms}ms`);
+  return { orders, hidden: all.length - keep.length, total: all.length, ms };
 }
 
 // ================== 8. CẬP NHẬT TRẠNG THÁI (thủ công) ==================
@@ -867,6 +1218,110 @@ function updateOrderRemarks(orderId, remarks) {
   });
 }
 
+/** "yyyy-MM-dd" (từ <input type=date>) -> Date theo múi giờ script. null nếu sai định dạng */
+function parseDateInput_(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+/** Xóa toàn bộ dòng Order_Items của 1 đơn rồi ghi danh sách mới. Gọi khi đang giữ lock. */
+function replaceOrderItems_(orderId, newRows) {
+  const sh = ss_().getSheetByName('Order_Items');
+  const id = String(orderId);
+  if (sh.getLastRow() > 1) {
+    const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]));
+    // Xóa từ dưới lên, gom các dòng liền nhau để xóa 1 lần
+    let i = ids.length - 1;
+    while (i >= 0) {
+      if (ids[i] !== id) { i--; continue; }
+      let j = i;
+      while (j > 0 && ids[j - 1] === id) j--;
+      sh.deleteRows(j + 2, i - j + 1);
+      i = j - 1;
+    }
+  }
+  if (newRows.length) sh.getRange(sh.getLastRow() + 1, 1, newRows.length, ITEM_COLS).setValues(newRows);
+}
+
+/**
+ * Sửa đơn (dùng khi điều chỉnh để ghép chuyến): địa chỉ giao, ngày giao, sản phẩm + số lượng.
+ * d = {deliveryAddress, deliveryDate:'yyyy-MM-dd', items:[{productCode, productName, quantity}]}
+ * Kg/ĐVT: sản phẩm đã có trong đơn giữ kg đã chụp; sản phẩm mới lấy kg hiện tại. Ghi lịch sử thay đổi.
+ */
+function updateOrderDetails(orderId, d) {
+  return withLock_(() => {
+    d = d || {};
+    const items = (d.items || []).map(it => ({
+      code: String(it.productCode == null ? '' : it.productCode).trim(),
+      name: String(it.productName == null ? '' : it.productName).trim(),
+      qty: Number(it.quantity)
+    }));
+    if (!items.length) throw new Error('Đơn hàng phải có ít nhất 1 sản phẩm');
+    items.forEach(it => {
+      if (!it.code) throw new Error('Có dòng chưa chọn sản phẩm');
+      if (!isFinite(it.qty) || it.qty <= 0) throw new Error(`Số lượng không hợp lệ cho sản phẩm ${it.code}`);
+    });
+
+    const sh = ss_().getSheetByName('Orders');
+    const r = findOrderRow_(sh, orderId);
+    if (!r) throw new Error('Không tìm thấy đơn ' + orderId);
+    const row = sh.getRange(r, 1, 1, ORDER_COLS).getValues()[0];
+    const status = row[OC.STATUS - 1];
+    if ([CFG.ST_DONE, CFG.ST_CANCEL].indexOf(status) > -1) {
+      throw new Error(`Đơn đã đóng ("${status}"), không thể sửa`);
+    }
+
+    const changes = [];
+    const oldAddr = String(row[OC.ADDRESS - 1] || '').trim();
+    const addr = d.deliveryAddress == null ? oldAddr : String(d.deliveryAddress).trim().substring(0, 300);
+    if (!addr) throw new Error('Địa chỉ giao trống');
+    if (addr !== oldAddr) changes.push(`Địa chỉ: "${oldAddr}" → "${addr}"`);
+
+    let dateVal = row[OC.DELIV_DATE - 1];
+    if (d.deliveryDate) {
+      const nd = parseDateInput_(d.deliveryDate);
+      if (!nd) throw new Error('Ngày giao không hợp lệ: ' + d.deliveryDate);
+      const oldTxt = fmtDateVN_(dateVal), newTxt = fmtDateVN_(nd);
+      if (oldTxt !== newTxt) { changes.push(`Ngày giao: ${oldTxt} → ${newTxt}`); dateVal = nd; }
+    }
+
+    // So sánh số lượng theo mã SP
+    const oldItems = getOrderItems_(orderId);
+    const sumBy = list => list.reduce((m, i) => { const c = String(i.code).trim(); m[c] = (m[c] || 0) + (Number(i.qty) || 0); return m; }, {});
+    const oldQ = sumBy(oldItems), newQ = sumBy(items);
+    const nameOf = {};
+    oldItems.forEach(i => { nameOf[String(i.code).trim()] = i.name; });
+    items.forEach(i => { nameOf[i.code] = i.name || nameOf[i.code]; });
+    const itemChanges = [];
+    Object.keys(newQ).forEach(c => {
+      if (!(c in oldQ)) itemChanges.push(`+${nameOf[c]} x${newQ[c]}`);
+      else if (oldQ[c] !== newQ[c]) itemChanges.push(`${nameOf[c]}: ${oldQ[c]} → ${newQ[c]}`);
+    });
+    Object.keys(oldQ).forEach(c => { if (!(c in newQ)) itemChanges.push(`-${nameOf[c]}`); });
+    const sameOrder = oldItems.length === items.length &&
+      oldItems.every((o, k) => String(o.code).trim() === items[k].code && String(o.name) === items[k].name);
+    if (itemChanges.length) changes.push('Hàng: ' + itemChanges.join(', '));
+    if (!changes.length && sameOrder) return { success: true, unchanged: true };
+
+    if (itemChanges.length || !sameOrder) {
+      const pm = productMap_();
+      const oldKg = {};
+      oldItems.forEach(i => { if (i.kgPerUnit != null) oldKg[String(i.code).trim()] = i.kgPerUnit; });
+      const rows = items.map(it => {
+        const p = pm[it.code];
+        const kg = it.code in oldKg ? oldKg[it.code] : (p && p.kg != null ? p.kg : '');
+        return [orderId, it.code, it.name, it.qty, kg];
+      });
+      replaceOrderItems_(orderId, rows);
+    }
+
+    sh.getRange(r, OC.ADDRESS, 1, 2).setValues([[addr, dateVal]]);
+    sh.getRange(r, OC.UPDATED, 1, 2).setValues([[new Date(), currentUser_() || 'Unknown User']]);
+    recordStatusHistory(orderId, status, status, ('Sửa đơn: ' + (changes.join('; ') || 'sắp xếp lại dòng hàng')).substring(0, 1000));
+    return { success: true };
+  });
+}
+
 // ================== 9. LỊCH SỬ ==================
 function recordStatusHistory(orderId, oldStatus, newStatus, remarks) {
   const sheet = ss_().getSheetByName('Status_History');
@@ -884,6 +1339,55 @@ function getOrderHistory(orderId) {
   }));
 }
 
+// ================== 9b. DEBUG ==================
+/** Tìm Date đầu tiên trong kết quả (Date làm google.script.run trả về null). Trả về đường dẫn hoặc '' */
+function findDate_(v, path, depth) {
+  if (v instanceof Date) return path || '(gốc)';
+  if (!v || typeof v !== 'object' || (depth || 0) > 6) return '';
+  const keys = Array.isArray(v) ? v.map((_, i) => i) : Object.keys(v);
+  for (let k = 0; k < keys.length; k++) {
+    const p = findDate_(v[keys[k]], (path || '') + '[' + keys[k] + ']', (depth || 0) + 1);
+    if (p) return p;
+  }
+  return '';
+}
+
+/**
+ * CHẠY TAY trong trình soạn thảo Apps Script: chọn hàm "debugStartup" > Run, rồi xem Execution log.
+ * Kiểm tra từng bước khởi động web app: sheet nào thiếu, bước nào lỗi / chậm, dữ liệu có Date gây null không.
+ */
+function debugStartup() {
+  const step = (name, fn) => {
+    const t = Date.now();
+    try {
+      const r = fn();
+      console.log(`OK   ${name}: ${Date.now() - t}ms${r !== undefined ? ' — ' + r : ''}`);
+    } catch (e) {
+      console.error(`LỖI ${name} (${Date.now() - t}ms): ${e && e.stack || e}`);
+    }
+  };
+  console.log(`APP_VERSION ${APP_VERSION} | user: "${currentUser_()}" | admin: ${isAdmin_()} | timezone: ${Session.getScriptTimeZone()}`);
+  ['Orders', 'Order_Items', 'Products', 'Customers', 'Settings', 'Status_History', CHECKER_SHEET].forEach(n =>
+    step('sheet ' + n, () => {
+      const sh = ss_().getSheetByName(n);
+      if (!sh) throw new Error('THIẾU sheet "' + n + '"');
+      return `${sh.getLastRow()} dòng có dữ liệu, ${sh.getLastColumn()} cột (sheet có ${sh.getMaxRows()} dòng)`;
+    }));
+  step('getInitialData', () => {
+    const d = getInitialData();
+    const bad = findDate_(d);
+    return `${d.customers.length} khách, ${d.products.length} SP, ${d.vehicles.length} loại xe, ` +
+      `${Math.round(JSON.stringify(d).length / 1024)} KB` + (bad ? ` — CÓ Ô KIỂU NGÀY tại ${bad} (sẽ làm app treo)` : '');
+  });
+  step('getOrdersData', () => {
+    const d = getOrdersData({});
+    const bad = findDate_(d);
+    return `tải ${d.orders.length}/${d.total} đơn, ${Math.round(JSON.stringify(d).length / 1024)} KB` +
+      (bad ? ` — CÓ Ô KIỂU NGÀY tại ${bad}` : '');
+  });
+  step('getCheckerBoard', () => getCheckerBoard().tasks.length + ' đơn đang kiểm của bạn');
+}
+
 // ================== 10. CÀI ĐẶT 1 LẦN ==================
 /** Chạy 1 lần từ trình soạn thảo: tạo sheet Checkers, header cột mới, thêm trạng thái mới vào Settings */
 function setupXeKhachFeature() {
@@ -899,8 +1403,8 @@ function setupXeKhachFeature() {
   c.getRange(1, 4).setValue('Đơn Đang Giữ (tự động)');
   const osh = ss.getSheetByName('Orders');
   ensureCols_(osh, ORDER_COLS);
-  osh.getRange(1, OC.DAILY_NO, 1, 5)
-    .setValues([['STT Ngày', 'Người Kiểm Hàng', 'Số Lần In', 'Bốc Xếp Lên', 'Bốc Xếp Xuống']]).setFontWeight('bold');
+  osh.getRange(1, OC.DAILY_NO, 1, 6)
+    .setValues([['STT Ngày', 'Người Kiểm Hàng', 'Số Lần In', 'Bốc Xếp Lên', 'Bốc Xếp Xuống', 'Mã Chuyến']]).setFontWeight('bold');
 
   const ish = ss.getSheetByName('Order_Items');
   ensureCols_(ish, ITEM_COLS);
@@ -912,6 +1416,9 @@ function setupXeKhachFeature() {
 
   crewSheet_();
   crewStaffSheet_();
+  tripSheet_();
+  driverSheet_();
+  truckSheet_();
 
   const st = ss.getSheetByName('Settings');
   const existing = st.getLastRow() > 1 ? st.getRange(2, 1, st.getLastRow() - 1, 2).getValues() : [];
