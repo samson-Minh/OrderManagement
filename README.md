@@ -78,7 +78,7 @@ flowchart TD
 
 Step by step:
 
-1. **Create the order** (screen *Đặt Hàng*). Sales picks a customer (the delivery address is filled in from the `Customers` sheet), adds products and quantities, the delivery date (default today), the vehicle type and remarks.
+1. **Create the order** (screen *Đặt Hàng*). Sales picks a customer (the delivery address is filled in from the `Customers` sheet), adds products and quantities, the delivery date (default today), the vehicle type and remarks. The vehicle type is chosen from large option cards (**Xe nhà** / **Xe khách**, one card per `Vehicle` row in `Settings`; display names and descriptions are in `VEHICLE_INFO` in [JavaScript.html](JavaScript.html)). Nothing is pre-selected: the order cannot be submitted until a vehicle type is chosen, and the form clears the choice after each order.
    - The system gives the order an ID (`ORD-00001`, …) and a **daily number** (STT) that starts again at 1 each day.
    - The current kg per unit of each product is saved with the order line, so later weight changes do not alter old orders.
    - Status becomes `Chờ IN Phiếu Xuất Hàng`.
@@ -114,6 +114,14 @@ An own vehicle (`XE_NHA`, or any vehicle type **not** in `CFG.PRINT_VEHICLES`) c
 6. **Print the trip dispatch slip** ("In phiếu xuất hàng"), the trip's equivalent of the `XE_KHACH` slip, for the loading crew. It shows the truck, driver and phone, loading/unloading crew, a numbered list of **all customers** on the trip (KH1, KH2, … with order ID, daily number, address, remarks and kg), and the goods **summed per product** (same code + unit) with a per-customer split under each line (e.g. `KH1: 5 · KH2: 3`), total quantity and total kg, plus four signature boxes. Each print increments the trip's counter (`ChuyenXe` column J), so later prints say "(BẢN IN LẠI - lần N)". The crew used is copied to `Orders` N–O of every order in the trip, and each order gets a history entry. If the trip has no crew selected, the current crew list for the vehicle type is used. Order statuses do not change.
 7. **Print the delivery sheet per customer** ("Phiếu giao theo khách") for the driver: one row per customer with address, goods and kg. Read-only, no counter.
 8. **Print order slips** as usual. An order in a trip prints its trip ID, driver and truck, and uses the trip's crew instead of the vehicle type's list.
+
+**Finding trips on the dashboard.** The *Chuyến xe* filter next to the status filter offers: all orders; *Chỉ đơn ghép chuyến* (all orders in a trip, grouped under a header row per trip with order count, total kg, customers and an "Mở chuyến" button); *Xe nhà còn mở, chưa ghép* (open own-vehicle orders not yet in a trip, i.e. candidates to combine); or one specific trip. A summary line shows the number of trips/orders and total kg. Clicking the green trip badge in the *Vehicle* column filters to that trip. Like the rest of the dashboard, it only covers loaded orders (closed orders older than `CFG.ORDER_DAYS` days need "Hiện cả đơn cũ đã đóng").
+
+**Saving a trip syncs the truck.** "Lưu chuyến" writes the trip ID, driver and truck to `Orders` P, Q, R of every order in the trip (and clears them for orders removed from it or when the trip is dissolved). The dashboard shows the truck and driver under the trip badge, and the order modal shows them next to the vehicle.
+
+**A trip is checked as one order.** When a trip moves to `Chờ Xếp Hàng Lên Xe`, dispatch assigns **all** its waiting orders to **one** checker and sends **one** email (customers on the trip + goods summed per product). A checker holding a trip counts as busy, exactly like holding one order. If part of a trip is already held by a checker, the rest goes to the same person. On *Kiểm Hàng* the trip appears as a single card (truck, driver, customers KH1…, summed goods with per-customer split) with "Kiểm Hàng cả chuyến" / "Đã Bốc Xếp Xong cả chuyến" and a reprint button for the trip dispatch slip; those buttons move every order of the trip held by that checker. Admin "Giao lại" on any order of a trip reassigns the whole trip, never to the previous checker. The trip dispatch slip prints the checker's name.
+
+**Status changes apply to the whole trip.** Changing the status of an order that is in a trip (order modal or *Cập Nhật Trạng Thái* screen) lists all orders of the trip and, on confirmation, moves every one of them to the new status. Orders that are already closed (`Đã In Hóa Đơn`, `Hủy`) or already in that status are skipped. Each order gets its own history entry (`[Theo chuyến CX-…, đổi từ đơn ORD-…]`). To change one order on its own, remove it from the trip first.
 
 Removing every order and saving, or clicking "Hủy chuyến", dissolves the trip. The orders themselves are kept. `XE_KHACH` orders cannot join a trip, and closed orders (`Đã In Hóa Đơn`, `Hủy`) cannot be added or edited.
 
@@ -185,6 +193,8 @@ Row 1 of every sheet is a header; data starts on row 2.
 | N | Bốc Xếp Lên | Loading crew at the last print |
 | O | Bốc Xếp Xuống | Unloading crew at the last print |
 | P | Mã Chuyến | Trip ID (`CX-00001`) if the order is in a trip, otherwise empty |
+| Q | Tài Xế | Trip driver, synced on "Lưu chuyến" |
+| R | Xe | Trip truck (plate), synced on "Lưu chuyến" |
 
 ### `ChuyenXe` (trips)
 A Trip ID · B Created · C Driver · D Truck (plate) · E Loading crew · F Unloading crew · G Note · H Last updated · I Updated by · J Print count (trip dispatch slip)
@@ -303,7 +313,7 @@ Functions called from the client with `google.script.run`. Write operations run 
 | `printOrder(orderId)` | | Increment print count, store crew, first print moves to `Chờ Xếp Hàng Lên Xe` and dispatches; returns slip data |
 | `getOrdersData(opts)` | | Orders with items, newest first, as `{orders, hidden, total, ms}`. By default skips closed orders not updated in the last `CFG.ORDER_DAYS` days; `{all: true}` loads everything |
 | `getOrders(opts)` | | Same as `getOrdersData(opts).orders` (used by the checker screen) |
-| `updateOrderStatus(orderId, status, remarks)` | | Manual status change; redispatches when needed |
+| `updateOrderStatus(orderId, status, remarks, wholeTrip)` | | Manual status change; with `wholeTrip` also changes the other open orders of the same trip; redispatches when needed. Returns `{changed, skipped, tripId}` |
 | `updateOrderRemarks(orderId, remarks)` | | Edit remarks (max 500 chars) on open orders |
 | `getOrderHistory(orderId)` | | Status history entries |
 | `getCheckerBoard()` | | Current user's checker status and orders |

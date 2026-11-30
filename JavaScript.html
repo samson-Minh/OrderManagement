@@ -2,7 +2,7 @@
   window.__appJsLoaded = true; // cho bộ canh giờ khởi động trong Index.html
 
   // Phải giống APP_VERSION trong Code.gs và <meta name="app-version"> trong Index.html
-  const APP_VERSION = '2026-11-30.5';
+  const APP_VERSION = '2026-11-30.9';
 
   // ================= BÁO LỖI LÊN MÀN HÌNH =================
   // Mọi lỗi JavaScript đều hiện thành dải đỏ trên cùng, không để app treo im lặng ở "Loading..."
@@ -181,8 +181,7 @@
                key: normVN(`${label} ${p.desc || ''}`) };
     });
 
-    const vehSel = document.getElementById('vehicleType');
-    appData.vehicles.forEach(v => vehSel.add(new Option(v, v)));
+    renderVehicleOptions();
 
     const filterStat = document.getElementById('filterStatus');
     const modStat = document.getElementById('modNewStatus');
@@ -196,11 +195,41 @@
     return (appData.cfg.printVehicles || []).includes(String(v || '').trim().toUpperCase());
   }
 
+  // Tên hiển thị của từng loại xe (khóa = mã trong sheet Settings, viết hoa). Loại xe khác hiện đúng mã.
+  const VEHICLE_INFO = {
+    XE_NHA:   { label: 'Xe nhà',   icon: 'bi-house-door', desc: 'Xe công ty đi giao, ghép chuyến được' },
+    XE_KHACH: { label: 'Xe khách', icon: 'bi-truck',      desc: 'Xe của khách, in phiếu + người kiểm hàng' }
+  };
+
+  /** Thẻ chọn loại xe trong form Đặt Hàng (radio). Không chọn sẵn: người dùng phải tự chọn. */
+  function renderVehicleOptions() {
+    const box = document.getElementById('vehicleOptions');
+    if (!box) return;
+    const cur = document.getElementById('vehicleType').value;
+    box.innerHTML = appData.vehicles.map((v, i) => {
+      const info = VEHICLE_INFO[vehKey(v)] || {};
+      return `
+        <div class="col-6 col-md-4">
+          <input type="radio" class="btn-check" name="vehicleChoice" id="vehOpt${i}" value="${escAttr(v)}"
+                 autocomplete="off" ${v === cur ? 'checked' : ''}>
+          <label class="btn btn-outline-primary w-100 h-100 text-start vehicle-option" for="vehOpt${i}">
+            <div class="fw-bold fs-5"><i class="bi ${info.icon || 'bi-truck'}"></i> ${esc(info.label || v)}</div>
+            <small class="d-block">${esc(info.desc || v)}</small>
+          </label>
+        </div>`;
+    }).join('') || '<div class="col-12 text-danger small">Chưa có loại xe (dòng Vehicle) trong sheet Settings.</div>';
+    box.querySelectorAll('input[name="vehicleChoice"]').forEach(r => r.onchange = () => {
+      document.getElementById('vehicleType').value = r.value;
+      updateVehicleHint();
+    });
+  }
+
   function updateVehicleHint() {
     const v = document.getElementById('vehicleType').value;
-    document.getElementById('vehicleHint').innerHTML = isPrintVehicle(v)
-      ? '<i class="bi bi-printer"></i> Cần in phiếu xuất hàng, sau khi in sẽ giao cho người kiểm hàng'
-      : '';
+    document.getElementById('vehicleHint').innerHTML = !v ? ''
+      : isPrintVehicle(v)
+        ? '<i class="bi bi-printer"></i> Cần in phiếu xuất hàng, sau khi in sẽ giao cho người kiểm hàng'
+        : '<i class="bi bi-signpost-split"></i> Đơn xe nhà: sau khi tạo có thể ghép chuyến với đơn khách khác (bấm View ở Báo Cáo)';
   }
 
   function populateCustomerDetails() {
@@ -245,6 +274,9 @@
 
   function resetOrderForm() {
     document.getElementById('orderForm').reset();
+    document.getElementById('vehicleType').value = '';      // đơn mới: chọn lại loại xe
+    const opts = document.getElementById('vehicleOptions');
+    if (opts) opts.classList.remove('vehicle-missing');
     document.getElementById('itemsTableBody').innerHTML = '';
     addProductRow();
     updateVehicleHint();
@@ -264,6 +296,12 @@
     if (!document.getElementById('customerSearch').value.trim()) { alert('Vui lòng chọn khách hàng'); return; }
     if (Array.from(rows).some(tr => !tr.querySelector('.item-product').value.trim())) {
       alert('Vui lòng chọn sản phẩm cho tất cả các dòng'); return;
+    }
+    if (!document.getElementById('vehicleType').value) {
+      const opts = document.getElementById('vehicleOptions');
+      if (opts) { opts.scrollIntoView({ behavior: 'smooth', block: 'center' }); opts.classList.add('vehicle-missing'); }
+      alert('Vui lòng chọn loại xe: ' + appData.vehicles.map(v => (VEHICLE_INFO[vehKey(v)] || {}).label || v).join(' hoặc '));
+      return;
     }
 
     const btn = document.getElementById('btnSubmitOrder');
@@ -467,6 +505,7 @@
           (res.hidden ? ` · ẩn ${res.hidden} đơn đã đóng cũ` : '') +
           ` · server ${(res.ms / 1000).toFixed(1)}s, tổng ${((Date.now() - t0) / 1000).toFixed(1)}s`;
         updateKPIs();
+        fillTripFilter();
         filterOrders();
         renderStatusCards();
         if (typeof cb === 'function') cb();
@@ -502,16 +541,98 @@
     });
   }
 
+  // ---------- Lọc theo chuyến xe / đơn ghép ----------
+  // Giá trị ô lọc: '' = tất cả, '__any' = mọi đơn đã ghép chuyến, '__none' = xe nhà còn mở chưa ghép, 'CX-…' = 1 chuyến
+  const TRIP_ANY = '__any', TRIP_NONE = '__none';
+
+  function matchTripFilter(o, trip) {
+    if (!trip) return true;
+    if (trip === TRIP_ANY) return !!o.tripId;
+    if (trip === TRIP_NONE) return !o.tripId && canTrip(o) && isOpenOrder(o);
+    return o.tripId === trip;
+  }
+
+  /** Tạo lại các lựa chọn của ô lọc chuyến xe từ danh sách đơn đã tải (giữ lựa chọn đang chọn nếu còn) */
+  function fillTripFilter() {
+    const sel = document.getElementById('filterTrip');
+    if (!sel) return;                        // Index cũ chưa có ô lọc
+    const cur = sel.value;
+    const trips = {};
+    appData.orders.forEach(o => {
+      if (!o.tripId) return;
+      (trips[o.tripId] = trips[o.tripId] || []).push(o);
+    });
+    const ids = Object.keys(trips).sort().reverse();          // chuyến mới nhất trước
+    const nAny = ids.reduce((s, id) => s + trips[id].length, 0);
+    const nNone = appData.orders.filter(o => matchTripFilter(o, TRIP_NONE)).length;
+
+    sel.innerHTML = '';
+    sel.add(new Option('Tất cả đơn (chuyến xe)', ''));
+    sel.add(new Option(`Chỉ đơn ghép chuyến — ${ids.length} chuyến, ${nAny} đơn`, TRIP_ANY));
+    sel.add(new Option(`Xe nhà còn mở, chưa ghép — ${nNone} đơn`, TRIP_NONE));
+    if (ids.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Từng chuyến';
+      ids.forEach(id => {
+        const names = [...new Set(trips[id].map(o => o.customerName))].join(', ');
+        g.appendChild(new Option(`${id} · ${trips[id].length} đơn · ${names.length > 50 ? names.slice(0, 50) + '…' : names}`, id));
+      });
+      sel.appendChild(g);
+    }
+    sel.value = [...sel.options].some(op => op.value === cur) ? cur : '';
+  }
+
+  /** Bấm vào nhãn mã chuyến trong bảng -> lọc đúng chuyến đó */
+  function filterByTrip(tripId) {
+    const sel = document.getElementById('filterTrip');
+    if (!sel) return;
+    if (![...sel.options].some(op => op.value === tripId)) fillTripFilter();
+    sel.value = tripId;
+    document.getElementById('filterStatus').value = '';
+    filterOrders();
+    document.getElementById('ordersTable').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderTripFilterSummary(trip, list) {
+    const box = document.getElementById('tripFilterSummary');
+    if (!box) return;
+    if (!trip) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const kg = round2(list.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
+    let html;
+    if (trip === TRIP_ANY) {
+      html = `<b>${new Set(list.map(o => o.tripId)).size}</b> chuyến · <b>${list.length}</b> đơn ghép · ${fmtKg(kg)} kg`;
+    } else if (trip === TRIP_NONE) {
+      html = `<b>${list.length}</b> đơn xe nhà đang mở chưa ghép chuyến · ${fmtKg(kg)} kg — bấm <b>View</b> để ghép`;
+    } else {
+      const names = [...new Set(list.map(o => o.customerName))].join(', ');
+      html = `Chuyến <b>${esc(trip)}</b>: ${list.length} đơn · ${fmtKg(kg)} kg · Khách: ${esc(names)}` +
+        (list.length ? ` <button type="button" class="btn btn-sm btn-success ms-2" data-open="${escAttr(list[0].orderId)}">
+             <i class="bi bi-truck"></i> Mở chuyến</button>` : '');
+    }
+    box.innerHTML = `<div class="alert alert-success py-2 px-3 mb-0 small d-flex flex-wrap align-items-center gap-1">${html}
+      <button type="button" class="btn btn-sm btn-link ms-auto p-0" data-clear="1">Bỏ lọc</button></div>`;
+    box.style.display = '';
+    const open = box.querySelector('[data-open]');
+    if (open) open.onclick = () => openOrderDetails(open.dataset.open);
+    box.querySelector('[data-clear]').onclick = () => { document.getElementById('filterTrip').value = ''; filterOrders(); };
+  }
+
   function filterOrders() {
     const search = document.getElementById('searchOrders').value.toLowerCase();
     const status = document.getElementById('filterStatus').value;
-    const filtered = appData.orders.filter(o => {
+    const tripSel = document.getElementById('filterTrip');
+    const trip = tripSel ? tripSel.value : '';
+    let filtered = appData.orders.filter(o => {
       const matchSearch = o.orderId.toLowerCase().includes(search) || o.customerName.toLowerCase().includes(search) ||
                           String(o.tripId || '').toLowerCase().includes(search);
       const matchStatus = status === "" || o.status === status;
-      return matchSearch && matchStatus;
+      return matchSearch && matchStatus && matchTripFilter(o, trip);
     });
-    renderTable(filtered);
+    // Xem tất cả đơn ghép: gom các đơn cùng chuyến lại cạnh nhau (chuyến mới trước)
+    const group = trip === TRIP_ANY;
+    if (group) filtered = filtered.slice().sort((a, b) => (a.tripId < b.tripId ? 1 : a.tripId > b.tripId ? -1 : 0));
+    renderTripFilterSummary(trip, filtered);
+    renderTable(filtered, group);
   }
 
   const STATUS_KEY = {
@@ -540,14 +661,28 @@
     return o.dailyNo ? ` <span class="daily-no" title="STT trong ngày">#${esc(o.dailyNo)}</span>` : '';
   }
 
-  function renderTable(data) {
+  /** @param {boolean=} groupByTrip chèn dòng tiêu đề trước mỗi chuyến (data đã được sắp theo chuyến) */
+  function renderTable(data, groupByTrip) {
     const tbody = document.getElementById('ordersTableBody');
     tbody.innerHTML = '';
     if (data.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="text-center">No orders found.</td></tr>';
       return;
     }
+    let lastTrip = null;
     data.forEach(o => {
+      if (groupByTrip && o.tripId !== lastTrip) {
+        lastTrip = o.tripId;
+        const mates = data.filter(x => x.tripId === o.tripId);
+        const kg = round2(mates.reduce((s, x) => s + (Number(x.totalKg) || 0), 0));
+        const head = document.createElement('tr');
+        head.className = 'table-success trip-group-row';
+        head.innerHTML = `<td colspan="7"><i class="bi bi-truck"></i> <b>${esc(o.tripId)}</b>
+          · ${mates.length} đơn · ${fmtKg(kg)} kg · ${esc([...new Set(mates.map(x => x.customerName))].join(', '))}
+          <button type="button" class="btn btn-sm btn-outline-success py-0 ms-2">Mở chuyến</button></td>`;
+        head.querySelector('button').onclick = () => openOrderDetails(o.orderId);
+        tbody.appendChild(head);
+      }
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td><strong>${esc(o.orderId)}</strong>${dailyNoBadge(o)}</td>
@@ -555,7 +690,9 @@
         <td>${esc(o.customerName)}</td>
         <td><small>${esc(o.productSummary)}</small>${o.totalKg ? `<br><small class="text-muted">${fmtKg(o.totalKg)} kg</small>` : ''}</td>
         <td>${esc(o.vehicleType)}${o.tripId
-          ? `<br><span class="badge bg-success-subtle text-success-emphasis border trip-badge"><i class="bi bi-truck"></i> ${esc(o.tripId)}</span>`
+          ? `<br><span class="badge bg-success-subtle text-success-emphasis border trip-badge" role="button"
+                  title="Xem các đơn cùng chuyến" onclick="filterByTrip('${escAttr(o.tripId)}')"><i class="bi bi-truck"></i> ${esc(o.tripId)}</span>` +
+            (o.truck || o.driver ? `<br><small class="text-muted">${esc([o.truck, o.driver].filter(Boolean).join(' · '))}</small>` : '')
           : ''}</td>
         <td><span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span></td>
         <td class="text-nowrap">
@@ -589,7 +726,8 @@
     document.getElementById('modalOrderId').innerText = orderId;
     document.getElementById('modCustomer').innerText = order.customerName;
     document.getElementById('modAddress').innerText = order.deliveryAddress;
-    document.getElementById('modVehicle').innerText = order.vehicleType + (order.tripId ? ` · Chuyến ${order.tripId}` : '');
+    document.getElementById('modVehicle').innerText = order.vehicleType + (order.tripId ? ` · Chuyến ${order.tripId}` : '') +
+      (order.truck ? ` · Xe ${order.truck}` : '') + (order.driver ? ` · Tài xế ${order.driver}` : '');
     document.getElementById('modDailyNo').innerText = order.dailyNo || '-';
     document.getElementById('modChecker').innerText = order.checker || '-';
     showModalRemarks(order.remarks);
@@ -964,6 +1102,8 @@
           s.tripId = res.tripId;
           s.dirty = false;
           reloadOrdersKeepModal();
+          alert(`Đã lưu chuyến ${res.tripId}. Đồng bộ cho ${res.synced || orderIds.length} đơn:\n` +
+            `Xe: ${s.truck || '(chưa chọn)'} · Tài xế: ${s.driver || '(chưa chọn)'}`);
         }
         loadModalHistory(currentModalOrder);
       })
@@ -1093,6 +1233,7 @@
           <tr><td>Ngày giao:</td><td>${fmtDate(d.orders[0] && d.orders[0].deliveryDate)}</td></tr>
           <tr><td>Xe:</td><td><b>${esc(t.truck || '—')}</b>${t.capacityKg ? ' · Tải trọng ' + fmtKg(t.capacityKg) + ' kg' : ''}</td></tr>
           <tr><td>Tài xế:</td><td><b>${esc(t.driver || '—')}</b>${t.driverPhone ? ' · ' + esc(t.driverPhone) : ''}</td></tr>
+          <tr><td>Người kiểm hàng:</td><td>${esc(t.checkerName || '(chưa phân công)')}</td></tr>
           <tr><td>Bốc xếp lên:</td><td>${esc(t.crewUp || '—')}</td></tr>
           <tr><td>Bốc xếp xuống:</td><td>${esc(t.crewDown || '—')}</td></tr>
           ${t.note ? `<tr><td>Ghi chú chuyến:</td><td>${esc(t.note)}</td></tr>` : ''}
@@ -1403,7 +1544,8 @@
   function reassignOrderUI(orderId, btn) {
     const o = appData.orders.find(x => x.orderId === orderId) || {};
     const old = o.checker || '(chưa có)';
-    if (!confirm(`Giao lại đơn ${orderId}?\nNgười kiểm hiện tại: ${old}\nĐơn sẽ quay về "${appData.cfg.stWaitLoad}" và giao cho người rảnh khác.`)) return;
+    if (!confirm(`Giao lại ${o.tripId ? 'CẢ CHUYẾN ' + o.tripId + ' (gồm đơn ' + orderId + ')' : 'đơn ' + orderId}?\n` +
+      `Người kiểm hiện tại: ${old}\nĐơn sẽ quay về "${appData.cfg.stWaitLoad}" và giao cho người rảnh khác.`)) return;
     const setOldOff = !!o.checker &&
       confirm(`Chuyển ${o.checker} sang Off (vắng mặt) để không nhận đơn mới?\nOK = Off · Cancel = vẫn để làm việc`);
     btn.disabled = true;
@@ -1421,19 +1563,61 @@
       .reassignOrder(orderId, setOldOff);
   }
 
+  /**
+   * Hỏi xác nhận đổi trạng thái. Đơn thuộc chuyến (ghép đơn) -> đổi CẢ CHUYẾN.
+   * Trả về null nếu người dùng bấm Hủy, ngược lại {wholeTrip}.
+   */
+  function confirmStatusChange(orderId, newStatus) {
+    const o = orderById(orderId) || {};
+    const isCancel = newStatus === appData.cfg.stCancel;
+    if (!o.tripId) {
+      if (isCancel && !confirm('Bạn Có Chắc Muốn Hủy Đơn?')) return null;
+      return { wholeTrip: false };
+    }
+    const mates = appData.orders.filter(x => x.tripId === o.tripId);
+    const closed = mates.filter(x => x.orderId !== orderId && !isOpenOrder(x));
+    const msg = `Đơn ${orderId} thuộc chuyến ${o.tripId} (${mates.length} đơn):\n` +
+      mates.map(x => `  • ${x.orderId} – ${x.customerName} (${x.status})`).join('\n') +
+      `\n\nChuyển trạng thái CẢ CHUYẾN sang "${newStatus}"?` +
+      (newStatus === appData.cfg.stWaitLoad ? '\nCả chuyến được xem là 1 đơn: giao cho 1 người kiểm hàng, 1 email.' : '') +
+      (closed.length ? `\n(Bỏ qua đơn đã đóng: ${closed.map(x => x.orderId).join(', ')})` : '') +
+      (isCancel ? '\n\nLƯU Ý: tất cả đơn còn mở trong chuyến sẽ bị HỦY.' : '') +
+      '\n\nMuốn đổi riêng 1 đơn: bỏ đơn đó khỏi chuyến trước.';
+    return confirm(msg) ? { wholeTrip: true } : null;
+  }
+
+  function notifyTripStatus(res, newStatus) {
+    const lines = [];
+    if (res.tripId && res.changed && res.changed.length > 1) {
+      lines.push(`Đã chuyển ${res.changed.length} đơn của chuyến ${res.tripId} sang "${newStatus}":\n${res.changed.join(', ')}` +
+        (res.skipped && res.skipped.length ? `\nBỏ qua (đã đóng / đã đúng trạng thái): ${res.skipped.join(', ')}` : ''));
+    }
+    // Chuyển sang "Chờ Xếp Hàng Lên Xe" -> báo đã giao cho người kiểm nào (chuyến: cả chuyến 1 người)
+    if (newStatus === appData.cfg.stWaitLoad) {
+      lines.push(res.checker
+        ? `Đã giao kiểm hàng${res.tripId ? ' cả chuyến ' + res.tripId : ''} cho: ${res.checker.name} (${res.checker.email}).`
+        : 'Hiện chưa có người kiểm hàng rảnh — ' + (res.tripId ? 'chuyến' : 'đơn') + ' đã vào hàng chờ, sẽ tự giao khi có người rảnh.');
+    }
+    if (lines.length) alert(lines.join('\n\n'));
+  }
+
   function saveStatusUpdate() {
+    const orderId = currentModalOrder;
     const newStatus = document.getElementById('modNewStatus').value;
     const remarks = document.getElementById('modStatusRemarks').value;
-    if (newStatus === appData.cfg.stCancel && !confirm("Bạn Có Chắc Muốn Hủy Đơn?")) return;
+    const ok = confirmStatusChange(orderId, newStatus);
+    if (!ok) return;
 
     google.script.run.withSuccessHandler(res => {
       if (res.success) {
         bootstrap.Modal.getInstance(document.getElementById('orderDetailsModal')).hide();
         loadOrders();
+        notifyTripStatus(res, newStatus);
       } else {
         alert("Failed to update: " + res.error);
       }
-    }).updateOrderStatus(currentModalOrder, newStatus, remarks);
+    }).withFailureHandler(err => alert('Lỗi: ' + err.message))
+      .updateOrderStatus(orderId, newStatus, remarks, ok.wholeTrip);
   }
 
   // ================= CẬP NHẬT TRẠNG THÁI =================
@@ -1515,7 +1699,8 @@
     const orderId = statusTarget.orderId;
     const newStatus = statusTarget.newStatus;
     if (!newStatus) return;
-    if (newStatus === appData.cfg.stCancel && !confirm('Bạn Có Chắc Muốn Hủy Đơn Hàng?')) return;
+    const ok = confirmStatusChange(orderId, newStatus);
+    if (!ok) return;
 
     const btn = document.getElementById('stSaveBtn');
     btn.disabled = true;
@@ -1527,6 +1712,7 @@
         if (res.success) {
           bootstrap.Modal.getInstance(document.getElementById('statusModal')).hide();
           loadOrders();
+          notifyTripStatus(res, newStatus);
         } else {
           btn.disabled = false;
           alert('Failed to update: ' + res.error);
@@ -1537,7 +1723,7 @@
         btn.disabled = false;
         alert('Failed to update: ' + err.message);
       })
-      .updateOrderStatus(orderId, newStatus, document.getElementById('stRemarks').value);
+      .updateOrderStatus(orderId, newStatus, document.getElementById('stRemarks').value, ok.wholeTrip);
   }
 
   // ================= KIỂM HÀNG =================
@@ -1588,7 +1774,11 @@
       return;
     }
 
-    box.innerHTML = b.tasks.map(o => {
+    // Chuyến xe = 1 đơn: các đơn cùng chuyến gộp thành 1 thẻ
+    const tripGroups = {};
+    b.tasks.forEach(o => { if (o.tripId) (tripGroups[o.tripId] = tripGroups[o.tripId] || []).push(o); });
+    const singles = b.tasks.filter(o => !o.tripId);
+    box.innerHTML = Object.keys(tripGroups).map(tid => tripTaskCard(tid, tripGroups[tid])).join('') + singles.map(o => {
       const id = esc(o.orderId);
       const action = o.status === appData.cfg.stWaitLoad
         ? `<button class="btn btn-warning w-100 btn-lg" onclick="checkerAction('startLoading','${id}',this)">
@@ -1621,9 +1811,69 @@
     }).join('');
   }
 
-  function checkerAction(action, orderId, btn) {
+  /** Thẻ Kiểm Hàng cho 1 chuyến xe (đơn ghép): khách trên chuyến + hàng đã cộng dồn, nút áp dụng cho cả chuyến */
+  function tripTaskCard(tripId, orders) {
+    const first = orders[0];
+    const id = escAttr(first.orderId);
+    const tid = escAttr(tripId);
+    const waiting = orders.some(o => o.status === appData.cfg.stWaitLoad);
+    const action = waiting
+      ? `<button class="btn btn-warning w-100 btn-lg" onclick="checkerAction('startLoading','${id}',this,'${tid}')">
+           <i class="bi bi-clipboard-check"></i> Kiểm Hàng cả chuyến</button>`
+      : `<button class="btn btn-success w-100 btn-lg" onclick="checkerAction('finishLoading','${id}',this,'${tid}')">
+           <i class="bi bi-truck"></i> Đã Bốc Xếp Xong cả chuyến</button>`;
+    const kg = round2(orders.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
+    const customers = orders.map((o, k) => `
+      <li><b>KH${k + 1}</b> ${esc(o.customerName)} <small class="text-muted">· ${esc(o.orderId)} · STT ${esc(o.dailyNo)}</small>
+        <br><small class="text-muted">${esc(o.deliveryAddress)}</small>
+        ${o.remarks ? `<br><small class="text-info-emphasis">Ghi chú: ${esc(o.remarks)}</small>` : ''}</li>`).join('');
+    const items = aggregateTripItems(orders).map(a => `
+      <li class="d-flex justify-content-between"><span>${esc(a.name)}
+        ${orders.length > 1 ? `<br><small class="text-muted">${a.parts.map(p => `KH${p.stop}: ${fmtKg(p.qty)}`).join(' · ')}</small>` : ''}</span>
+        <b class="text-nowrap ms-2">${fmtKg(a.qty)} ${esc(a.unit)}</b></li>`).join('');
+    return `
+      <div class="col-12 col-md-6 col-xl-4">
+        <div class="card shadow-sm h-100 border-success">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-2">
+              <div><div class="text-muted small">CHUYẾN</div><div class="task-no fs-3">${esc(tripId)}</div></div>
+              <div class="text-end">
+                <strong>${orders.length} đơn · ${fmtKg(kg)} kg</strong><br>
+                <span class="status-badge ${getBadgeClass(first.status)}">${esc(first.status)}</span>
+              </div>
+            </div>
+            <div class="small mb-2"><i class="bi bi-truck"></i> Xe: <b>${esc(first.truck || '—')}</b> · Tài xế: <b>${esc(first.driver || '—')}</b>
+              · Giao: ${fmtDate(first.deliveryDate)}</div>
+            <ol class="list-unstyled small mb-2">${customers}</ol>
+            <div class="small fw-bold border-top pt-2">Hàng xuất (đã cộng dồn)</div>
+            <ul class="list-unstyled small mb-3">${items}</ul>
+            ${action}
+            <button class="btn btn-link btn-sm w-100 mt-1" onclick="printTripSlipById('${tid}', this)">
+              <i class="bi bi-printer"></i> In lại phiếu xuất hàng chuyến</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  /** In / in lại phiếu xuất hàng gộp từ màn Kiểm Hàng (không cần mở modal đơn) */
+  function printTripSlipById(tripId, btn) {
+    if (!confirm(`In phiếu xuất hàng chuyến ${tripId}?`)) return;
+    const done = spinnerBtn(btn, 'Đang in...');
+    gsRun('printTripSlip', tripId)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không in được: ' + res.error); return; }
+        document.getElementById('printArea').innerHTML = buildTripSlipHtml(res.printData);
+        setTimeout(() => window.print(), 150);
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  function checkerAction(action, orderId, btn, tripId) {
     if (action === 'finishLoading' &&
-        !confirm(`Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho đơn ${orderId}?`)) return;
+        !confirm(tripId
+          ? `Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho CẢ CHUYẾN ${tripId}?`
+          : `Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho đơn ${orderId}?`)) return;
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang xử lý...';
     google.script.run

@@ -47,6 +47,13 @@
   .crew-list .list-group-item { cursor: pointer; padding: .65rem 1rem; }
   .crew-list .list-group-item.checked { background: #e7f1ff; font-weight: 600; }
 
+  /* Chọn loại xe trong form Đặt Hàng */
+  .vehicle-option { padding: .75rem 1rem; border-width: 2px; }
+  .vehicle-option small { opacity: .8; }
+  .btn-check:checked + .vehicle-option { box-shadow: 0 0 0 .2rem rgba(13,110,253,.25); }
+  .btn-check:checked + .vehicle-option .fw-bold::after { content: " \2713"; }
+  .vehicle-missing .vehicle-option { border-color: #dc3545; }
+
   /* Chuyến xe / ghép đơn */
   .trip-crew { max-height: 140px; overflow-y: auto; }
   .crew-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .6rem; margin: 0 .35rem .35rem 0;
@@ -56,7 +63,9 @@
   .trip-cands { max-height: 320px; overflow-y: auto; }
   .trip-cand-search { max-width: 340px; }
   .min-w-0 { min-width: 0; }
-  .trip-badge { font-size: .75rem; }
+  .trip-badge { font-size: .75rem; cursor: pointer; }
+  .trip-badge:hover { filter: brightness(.92); }
+  .trip-group-row td { font-size: .9rem; }
 
   .daily-no { display: inline-block; min-width: 28px; padding: 2px 6px; border-radius: 6px;
               background: #212529; color: #fff; font-size: .8rem; text-align: center; }

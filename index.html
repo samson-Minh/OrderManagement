@@ -2,7 +2,7 @@
 <html>
 <head>
   <base target="_top">
-  <meta name="app-version" content="2026-11-30.5">
+  <meta name="app-version" content="2026-11-30.9">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
   <?!= include('CSS'); ?>
@@ -156,21 +156,28 @@
               <div class="col-md-3">
                 <input type="text" class="form-control" id="searchOrders" placeholder="Tìm kiếm Đơn Khách..." oninput="filterOrders()">
               </div>
-              <div class="col-md-3">
+              <div class="col-md-2">
                 <select class="form-select" id="filterStatus" onchange="filterOrders()">
                   <option value="">All Statuses</option>
                 </select>
               </div>
               <div class="col-md-3">
+                <!-- Lọc đơn ghép chuyến: các lựa chọn được tạo trong fillTripFilter() -->
+                <select class="form-select" id="filterTrip" onchange="filterOrders()" title="Lọc theo đơn ghép">
+                  <option value="">Tất cả đơn ghép </option>
+                </select>
+              </div>
+              <div class="col-md-2">
                 <button class="btn btn-secondary w-100" onclick="loadOrders()"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
               </div>
-              <div class="col-md-3 d-flex align-items-center">
+              <div class="col-md-2 d-flex align-items-center">
                 <div class="form-check form-switch m-0">
                   <input class="form-check-input" type="checkbox" id="showOldOrders" onchange="loadOrders()">
                   <label class="form-check-label small" for="showOldOrders">Hiện cả đơn cũ đã đóng</label>
                 </div>
               </div>
               <div class="col-12 small text-muted" id="ordersLoadInfo"></div>
+              <div class="col-12" id="tripFilterSummary" style="display:none"></div>
             </div>
           </div>
 
@@ -232,17 +239,21 @@
                 </div>
 
                 <h5 class="border-bottom pb-2 mb-3 mt-4">Thông Tin Giao Hàng</h5>
+                <!-- Loại xe: thẻ chọn rõ ràng (Xe nhà / Xe khách...), tạo từ các dòng Vehicle trong Settings.
+                     Giá trị được chọn nằm trong ô ẩn #vehicleType -->
+                <div class="mb-3">
+                  <label class="form-label">Loại Xe <span class="text-danger">*</span>
+                    <small class="text-muted fw-normal">— chạm để chọn</small></label>
+                  <input type="hidden" id="vehicleType" value="">
+                  <div id="vehicleOptions" class="row g-2"></div>
+                  <div class="form-text text-primary" id="vehicleHint"></div>
+                </div>
                 <div class="row mb-3">
-                  <div class="col-md-4">
+                  <div class="col-md-6">
                     <label class="form-label">Ngày Giao <span class="text-danger">*</span></label>
                     <input type="date" class="form-control" id="deliveryDate" required>
                   </div>
-                  <div class="col-md-4">
-                    <label class="form-label">Loại Xe <span class="text-danger">*</span></label>
-                    <select class="form-select" id="vehicleType" required onchange="updateVehicleHint()"></select>
-                    <div class="form-text text-primary" id="vehicleHint"></div>
-                  </div>
-                  <div class="col-md-4">
+                  <div class="col-md-6">
                     <label class="form-label">Ghi Chú</label>
                     <input type="text" class="form-control" id="orderRemarks">
                   </div>
@@ -468,10 +479,10 @@
             </div>
           </div>
 
-          <!-- CHUYẾN XE / GHÉP ĐƠN (loại xe không đi luồng in phiếu + kiểm hàng, vd XE_NHA) -->
+          <!--  GHÉP ĐƠN (loại xe không đi luồng in phiếu + kiểm hàng, vd XE_NHA) -->
           <div class="card border-success mb-3" id="modTripBox" style="display:none">
             <div class="card-header bg-success-subtle d-flex flex-wrap align-items-center gap-2">
-              <strong><i class="bi bi-truck"></i> Chuyến Xe / Ghép Đơn</strong>
+              <strong><i class="bi bi-truck"></i>  Ghép Đơn</strong>
               <span id="tripIdBadge"></span>
               <span id="tripDirtyBadge" class="badge bg-warning text-dark" style="display:none">Chưa lưu</span>
               <div class="ms-auto d-flex flex-wrap gap-2">
@@ -482,9 +493,9 @@
                         title="Phiếu giao hàng chia theo từng khách, cho tài xế">
                   <i class="bi bi-signpost-split"></i> Phiếu giao theo khách</button>
                 <button type="button" class="btn btn-sm btn-outline-danger" id="tripDissolveBtn" onclick="dissolveTrip(this)">
-                  <i class="bi bi-x-circle"></i> Hủy chuyến</button>
+                  <i class="bi bi-x-circle"></i> Hủy Đơn Ghép</button>
                 <button type="button" class="btn btn-sm btn-success" id="tripSaveBtn" onclick="saveTripUI(this)">
-                  <i class="bi bi-save"></i> Lưu chuyến</button>
+                  <i class="bi bi-save"></i> Lưu Đơn Ghép</button>
               </div>
             </div>
             <div class="card-body">
