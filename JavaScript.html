@@ -61,6 +61,45 @@
     if (viewId === 'productKg') renderProductKg();
   }
 
+  // ================= TỰ LÀM MỚI DỮ LIỆU =================
+  // Tải ngầm định kỳ cho các màn chỉ xem (Dashboard, Cập nhật trạng thái, Kiểm hàng).
+  // KHÔNG làm mới khi: tab bị ẩn, đang mở hộp thoại (sửa đơn / chuyến / đổi trạng thái), đang gõ vào ô nhập.
+  const AUTO_REFRESH_MS = 30000;   // 30 giây; tăng lên nếu Apps Script báo vượt quota
+  let autoRefreshBusy = false;
+  let lastAutoRefresh = Date.now();
+
+  function currentView() {
+    const v = Array.from(document.querySelectorAll('.view-section')).find(el => el.style.display === 'block');
+    return v ? v.id : '';
+  }
+
+  function canAutoRefresh() {
+    if (document.hidden || autoRefreshBusy) return false;
+    if (document.querySelector('.modal.show')) return false;
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox') return false;
+    return true;
+  }
+
+  function autoRefresh() {
+    if (!canAutoRefresh()) return;
+    const view = currentView();
+    lastAutoRefresh = Date.now();
+    if (view === 'dashboard' || view === 'updateStatus') {
+      autoRefreshBusy = true;
+      loadOrders(() => { autoRefreshBusy = false; }, true);
+      setTimeout(() => { autoRefreshBusy = false; }, 20000); // phòng khi lỗi không gọi cb
+    } else if (view === 'checker') {
+      loadCheckerBoard(true);
+    }
+  }
+
+  setInterval(autoRefresh, AUTO_REFRESH_MS);
+  // Quay lại tab / mở lại điện thoại: làm mới ngay nếu đã quá 10 giây
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Date.now() - lastAutoRefresh > 10000) autoRefresh();
+  });
+
   // ================= KHỞI TẠO =================
   window.onload = function() {
     const t0 = Date.now();
@@ -483,15 +522,17 @@
 
   // ================= DASHBOARD =================
   /** @param {Function=} cb chạy sau khi đã tải xong và vẽ lại danh sách đơn */
-  function loadOrders(cb) {
+  /** @param {boolean=} silent true = tải ngầm (tự làm mới): không hiện "Đang tải", lỗi thì giữ nguyên dữ liệu cũ */
+  function loadOrders(cb, silent) {
     const tbody = document.getElementById('ordersTableBody');
     // Ô mới trong Index.html; nếu Index trên Apps Script còn bản cũ thì vẫn chạy được (checkAppVersions đã báo)
     const info = document.getElementById('ordersLoadInfo') || { textContent: '' };
     const oldSwitch = document.getElementById('showOldOrders');
     const showAll = !!(oldSwitch && oldSwitch.checked);
     const t0 = Date.now();
-    tbody.innerHTML = '<tr><td colspan="7" class="text-center"><span class="spinner-border spinner-border-sm"></span> Đang tải đơn hàng...</td></tr>';
+    if (!silent) tbody.innerHTML = '<tr><td colspan="7" class="text-center"><span class="spinner-border spinner-border-sm"></span> Đang tải đơn hàng...</td></tr>';
     const fail = msg => {
+      if (silent) { console.warn('[AutoRefresh] lỗi tải đơn:', msg); return; }
       tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-4">Không tải được đơn hàng: ${esc(msg)}
         <br><button class="btn btn-sm btn-outline-secondary mt-2" onclick="loadOrders()">Thử lại</button></td></tr>`;
       info.textContent = '';
@@ -1160,8 +1201,7 @@
         done();
         if (!res.success) { alert('Không in được: ' + res.error); return; }
         if (tripState === s) { s.printCount = res.printData.trip.printCount; updateTripHeader(); }
-        document.getElementById('printArea').innerHTML = buildTripSlipHtml(res.printData);
-        setTimeout(() => window.print(), 150);
+        printFitA5(buildTripSlipHtml(res.printData));
         loadModalHistory(currentModalOrder);
       })
       .catch(err => { done(); alert('Lỗi: ' + err.message); });
@@ -1189,6 +1229,24 @@
     return Array.from(map.values()).sort((x, y) => String(x.name).localeCompare(String(y.name), 'vi'));
   }
 
+  /**
+   * In phiếu chuyến gói gọn trong 1 trang A5: đo chiều cao thực tế,
+   * nếu vượt vùng in (A5 210mm - lề 2x8mm = 194mm) thì thu nhỏ toàn phiếu.
+   */
+  function printFitA5(html) {
+    const area = document.getElementById('printArea');
+    area.innerHTML = html;
+    const slip = area.firstElementChild;
+    // Hiện tạm ngoài màn hình với đúng bề rộng vùng in A5 (148 - 2x8 = 132mm) để đo
+    area.style.cssText = 'display:block;position:absolute;left:-10000px;top:0;width:132mm;';
+    const mmPx = 96 / 25.4;
+    const maxH = 192 * mmPx; // chừa 2mm an toàn
+    const h = slip.getBoundingClientRect().height;
+    area.style.cssText = '';
+    slip.style.zoom = h > maxH ? (maxH / h).toFixed(3) : '';
+    setTimeout(() => window.print(), 150);
+  }
+
   /** Chỉnh hàm này để khớp mẫu phiếu xuất hàng gộp của công ty */
   function buildTripSlipHtml(d) {
     const t = d.trip;
@@ -1199,13 +1257,14 @@
     const orderKg = o => o.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
     const multi = d.orders.length > 1;
 
+    // Danh sách khách: dạng dòng chữ (không kẻ bảng) cho gọn
     const custRows = d.orders.map((o, k) => `
-      <tr>
-        <td style="text-align:center"><b>${k + 1}</b></td>
-        <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''}</small></td>
-        <td>${esc(o.deliveryAddress)}${o.remarks ? `<br><small><i>Ghi chú: ${esc(o.remarks)}</i></small>` : ''}</td>
-        <td style="text-align:right">${fmtKg(orderKg(o))}</td>
-      </tr>`).join('');
+      <div class="trip-cust">
+        <b>KH${k + 1}. ${esc(o.customerName)}</b>
+        <small>(${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''})</small>
+        — ${esc(o.deliveryAddress)} — <b>${fmtKg(orderKg(o))} kg</b>
+        ${o.remarks ? `<div class="trip-cust-note">Ghi chú: ${esc(o.remarks)}</div>` : ''}
+      </div>`).join('');
 
     const itemRows = items.map((a, k) => `
       <tr>
@@ -1218,32 +1277,30 @@
       </tr>`).join('');
 
     return `
-      <div class="slip">
+      <div class="slip trip-slip">
         <div class="slip-head">
           <div>
             <div class="slip-company">${esc(d.companyName)}</div>
             <div>Người lập: ${esc(d.printedBy)}</div>
           </div>
-          <div class="slip-no">CHUYẾN<span style="font-size:18px">${esc(t.tripId)}</span></div>
+          <div class="slip-no">CHUYẾN<span style="font-size:16px">${esc(t.tripId)}</span></div>
         </div>
         <div class="slip-title">PHIẾU XUẤT HÀNG</div>
-        <div class="slip-sub">Đơn ghép: <b>${d.orders.length}</b> khách &nbsp;—&nbsp; ${fmtDateTime(new Date().toISOString())}</div>
-        ${t.printCount > 1 ? `<div class="slip-reprint">(BẢN IN LẠI - lần ${t.printCount})</div>` : ''}
-        <table class="slip-info">
-          <tr><td>Ngày giao:</td><td>${fmtDate(d.orders[0] && d.orders[0].deliveryDate)}</td></tr>
-          <tr><td>Xe:</td><td><b>${esc(t.truck || '—')}</b>${t.capacityKg ? ' · Tải trọng ' + fmtKg(t.capacityKg) + ' kg' : ''}</td></tr>
-          <tr><td>Tài xế:</td><td><b>${esc(t.driver || '—')}</b>${t.driverPhone ? ' · ' + esc(t.driverPhone) : ''}</td></tr>
-          <tr><td>Người kiểm hàng:</td><td>${esc(t.checkerName || '(chưa phân công)')}</td></tr>
-          <tr><td>Bốc xếp lên:</td><td>${esc(t.crewUp || '—')}</td></tr>
-          <tr><td>Bốc xếp xuống:</td><td>${esc(t.crewDown || '—')}</td></tr>
-          ${t.note ? `<tr><td>Ghi chú chuyến:</td><td>${esc(t.note)}</td></tr>` : ''}
-        </table>
+        <div class="slip-sub">Đơn ghép: <b>${d.orders.length}</b> khách &nbsp;—&nbsp; ${fmtDateTime(new Date().toISOString())}
+          ${t.printCount > 1 ? `&nbsp;<i><b>(BẢN IN LẠI - lần ${t.printCount})</b></i>` : ''}</div>
+
+        <div class="trip-info">
+          <div>Ngày giao: <b>${fmtDate(d.orders[0] && d.orders[0].deliveryDate)}</b></div>
+          <div>Xe: <b>${esc(t.truck || '—')}</b>${t.capacityKg ? ' · Tải ' + fmtKg(t.capacityKg) + ' kg' : ''}</div>
+          <div>Tài xế: <b>${esc(t.driver || '—')}</b>${t.driverPhone ? ' · ' + esc(t.driverPhone) : ''}</div>
+          <div>Kiểm hàng: ${esc(t.checkerName || '(chưa phân công)')}</div>
+          <div>Bốc xếp lên: ${esc(t.crewUp || '—')}</div>
+          <div>Bốc xếp xuống: ${esc(t.crewDown || '—')}</div>
+          ${t.note ? `<div class="full">Ghi chú chuyến: ${esc(t.note)}</div>` : ''}
+        </div>
 
         <div class="slip-section">Khách hàng trên chuyến</div>
-        <table class="slip-items">
-          <thead><tr><th style="width:30px">KH</th><th>Khách hàng / Đơn</th><th>Địa chỉ giao</th><th style="width:60px">Số kg</th></tr></thead>
-          <tbody>${custRows}</tbody>
-        </table>
+        ${custRows}
 
         <div class="slip-section">Hàng xuất (đã cộng dồn theo sản phẩm)</div>
         <table class="slip-items">
@@ -1727,12 +1784,14 @@
   }
 
   // ================= KIỂM HÀNG =================
-  function loadCheckerBoard() {
-    document.getElementById('chkTasks').innerHTML =
+  /** @param {boolean=} silent true = tải ngầm (tự làm mới) */
+  function loadCheckerBoard(silent) {
+    if (!silent) document.getElementById('chkTasks').innerHTML =
       '<div class="col-12 text-center text-muted py-4"><span class="spinner-border spinner-border-sm"></span> Đang tải...</div>';
     google.script.run
       .withSuccessHandler(b => { checkerBoard = b; renderCheckerBoard(); })
       .withFailureHandler(err => {
+        if (silent) { console.warn('[AutoRefresh] lỗi tải bảng kiểm hàng:', err.message); return; }
         document.getElementById('chkTasks').innerHTML = `<div class="col-12 text-danger">${esc(err.message)}</div>`;
       })
       .getCheckerBoard();
@@ -1863,8 +1922,7 @@
       .then(res => {
         done();
         if (!res.success) { alert('Không in được: ' + res.error); return; }
-        document.getElementById('printArea').innerHTML = buildTripSlipHtml(res.printData);
-        setTimeout(() => window.print(), 150);
+        printFitA5(buildTripSlipHtml(res.printData));
       })
       .catch(err => { done(); alert('Lỗi: ' + err.message); });
   }

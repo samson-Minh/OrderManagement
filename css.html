@@ -16,14 +16,14 @@
   .status-badge { padding: 5px 10px; border-radius: 12px; font-size: 0.85rem; font-weight: bold; white-space: nowrap; }
 
   /* Status Colors */
-  .status-Pending { background-color: #ffc107; color: #000; }
+  .status-Pending { background-color: #f7f5f2; color: #000; }
   .status-Confirmed { background-color: #0dcaf0; color: #000; }
   .status-Preparing { background-color: #fd7e14; color: #fff; }
   .status-Ready { background-color: #6610f2; color: #fff; }
   .status-Transit { background-color: #0d6efd; color: #fff; }
   .status-Delivered { background-color: #198754; color: #fff; }
   .status-Cancelled { background-color: #dc3545; color: #fff; }
-  .status-WaitPrint { background-color: #6610f2; color: #fff; }
+  .status-WaitPrint { background-color: #ffc107; color: #fff; }
   .status-WaitLoad { background-color: #ffe08a; color: #000; }
   .status-Loading { background-color: #fd7e14; color: #fff; }
   .status-WaitInvoice { background-color: #20c997; color: #000; }
@@ -103,4 +103,25 @@
   .slip-section { font-weight: bold; margin: 8px 0 3px; text-transform: uppercase; font-size: 12px; }
   .slip-parts { font-size: 10px; font-style: italic; }
   .slip-sign small { display: block; font-style: italic; margin-bottom: 50px; }
+
+  /* Phiếu xuất hàng chuyến: gọn cho 1 trang A5 */
+  .trip-slip { font-size: 12px; line-height: 1.3; }
+  .trip-slip .slip-title { font-size: 18px; margin: 4px 0 0; }
+  .trip-slip .slip-sub { margin-bottom: 4px; }
+  .trip-slip .slip-section { margin: 6px 0 2px; }
+  .trip-info { display: grid; grid-template-columns: 1fr 1fr; column-gap: 10px; }
+  .trip-info .full { grid-column: 1 / -1; }
+  .trip-cust { padding: 1px 0; }
+  .trip-cust-note { font-size: 11px; font-style: italic; padding-left: 14px; }
+  .trip-slip .slip-items th, .trip-slip .slip-items td { padding: 2px 4px; }
+  /* Bảng Hàng Xuất: chữ to + đậm */
+  .trip-slip .slip-items th { font-size: 13px; }
+  .trip-slip .slip-items td { font-size: 14px; font-weight: bold; }
+  /* Cột Tổng SL (cột 4; ở dòng tổng cộng là ô thứ 2 vì colspan=3) to hơn nữa */
+  .trip-slip .slip-items tbody td:nth-child(4),
+  .trip-slip .slip-items tfoot td:nth-child(2) { font-size: 17px; font-weight: bold; }
+  .trip-slip .slip-parts { font-weight: normal; }
+  .trip-slip .slip-items tr { page-break-inside: avoid; }
+  .trip-slip .slip-sign { margin-top: 8px; }
+  .trip-slip .slip-sign small { margin-bottom: 36px; }
 </style>
