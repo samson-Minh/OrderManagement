@@ -736,11 +736,14 @@ function saveTrip(t) {
 
     const clip = (v, n) => String(v == null ? '' : v).trim().substring(0, n);
     const driver = clip(t.driver, 100), truck = clip(t.truck, 50), note = clip(t.note, 300);
+    // Ghi tài xế / xe dạng CHỮ: biển số "50E-33252" bị Sheets hiểu là số khoa học (= 0)
+    const txtDriver = asText_(driver), txtTruck = asText_(truck);
     const up = uniqNames_(t.crewUp).join(', '), down = uniqNames_(t.crewDown).join(', ');
     const now = new Date(), user = currentUser_() || 'Unknown User';
     const tsh = tripSheet_();
     // Cột P | Q | R = Mã chuyến | Tài xế | Xe — đồng bộ cho mọi đơn trong chuyến (đơn rời chuyến -> xóa trống)
-    const col = data.map(r => [r[OC.TRIP - 1], r[OC.DRIVER - 1], r[OC.TRUCK - 1]]);
+    // Ghi lại cả các đơn KHÁC -> cũng phải giữ dạng chữ, kẻo biển số chuyến khác bị đổi thành 0
+    const col = data.map(r => [r[OC.TRIP - 1], asText_(r[OC.DRIVER - 1]), asText_(r[OC.TRUCK - 1])]);
     const writeCols = () => { if (data.length) osh.getRange(2, OC.TRIP, data.length, 3).setValues(col); };
     const hist = (id, msg) => { const st = data[rowOf[id]][OC.STATUS - 1]; recordStatusHistory(id, st, st, msg); };
 
@@ -754,15 +757,15 @@ function saveTrip(t) {
     const isNew = !trip;
     if (isNew) {
       tripId = nextTripId_(tsh);
-      tsh.appendRow([tripId, now, driver, truck, up, down, note, now, user, 0]);
+      tsh.appendRow([tripId, now, txtDriver, txtTruck, up, down, note, now, user, 0]);
     } else {
-      tsh.getRange(trip.row, TC.DRIVER, 1, 7).setValues([[driver, truck, up, down, note, now, user]]);
+      tsh.getRange(trip.row, TC.DRIVER, 1, 7).setValues([[txtDriver, txtTruck, up, down, note, now, user]]);
     }
 
     const info = [driver && 'Tài xế: ' + driver, truck && 'Xe: ' + truck].filter(Boolean).join(', ');
     const added = ids.filter(id => prevIds.indexOf(id) < 0);
     const removed = prevIds.filter(id => ids.indexOf(id) < 0);
-    ids.forEach(id => { col[rowOf[id]] = [tripId, driver, truck]; });           // đồng bộ xe + tài xế cho cả chuyến
+    ids.forEach(id => { col[rowOf[id]] = [tripId, txtDriver, txtTruck]; });           // đồng bộ xe + tài xế cho cả chuyến
     added.forEach(id => hist(id, `Ghép vào chuyến ${tripId}` + (info ? ` (${info})` : '')));
     removed.forEach(id => { col[rowOf[id]] = ['', '', '']; hist(id, `Tách khỏi chuyến ${tripId}`); });
     if (!isNew && (trip.driver !== driver || trip.truck !== truck)) {
@@ -853,6 +856,15 @@ function addDriver(name, phone) {
   });
 }
 
+/**
+ * Ép Sheets lưu giá trị dạng chữ (thêm ' ở đầu; dấu ' không hiện và không có trong getValues).
+ * Cần cho biển số kiểu "50E-33252" (Sheets đọc thành 50×10^-33252 = 0) hay chuỗi toàn số.
+ */
+function asText_(v) {
+  const s = String(v == null ? '' : v);
+  return s ? "'" + s : '';
+}
+
 /** Thêm xe vào sheet Xe */
 function addTruck(plate, capacityKg) {
   return withLock_(() => {
@@ -864,7 +876,7 @@ function addTruck(plate, capacityKg) {
     const cap = parseKg_(raw);
     if (raw && cap == null) throw new Error(`Tải trọng không hợp lệ: "${raw}"`);
     const sh = truckSheet_();
-    sh.getRange(sh.getLastRow() + 1, 1, 1, 3).setValues([[p, cap == null ? '' : cap, '']]);
+    sh.getRange(sh.getLastRow() + 1, 1, 1, 3).setValues([[asText_(p), cap == null ? '' : cap, '']]);
     return { success: true, plate: p, trucks: list.concat([{ plate: p, capacityKg: cap, note: '' }]) };
   });
 }
