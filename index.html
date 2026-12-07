@@ -2,7 +2,7 @@
 <html>
 <head>
   <base target="_top">
-  <meta name="app-version" content="2026-11-30.9">
+  <meta name="app-version" content="2026-12-07.5">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
   <?!= include('CSS'); ?>
@@ -290,7 +290,17 @@
               <button class="btn btn-outline-secondary" onclick="loadCheckerBoard()"><i class="bi bi-arrow-clockwise"></i> Làm mới</button>
             </div>
           </div>
+          <h5 class="mb-2"><i class="bi bi-person-check"></i> Đơn tôi đang kiểm</h5>
           <div id="chkTasks" class="row g-3"></div>
+
+          <div class="d-flex flex-wrap align-items-center gap-2 mt-4 mb-2">
+            <h5 class="mb-0 me-auto"><i class="bi bi-list-check"></i> Đơn chờ xếp hàng lên xe
+              <span id="chkPoolCount" class="badge bg-secondary align-middle"></span></h5>
+            <input type="search" id="chkPoolSearch" class="form-control" style="max-width:320px" autocomplete="off"
+                   placeholder="Tìm STT, mã đơn, khách, chuyến..." oninput="renderCheckerPool()">
+          </div>
+          <div id="chkPoolHint" class="small text-muted mb-2"></div>
+          <div id="chkPool" class="row g-3"></div>
         </div>
 
         <!-- DANH SÁCH BỐC XẾP (ADMIN) -->
@@ -598,6 +608,30 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
           <button type="button" class="btn btn-primary" id="stSaveBtn" onclick="saveStatusChange()" disabled>Lưu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Người kiểm hàng: giao lại đơn đang kiểm cho người khác -->
+  <div class="modal fade" id="handoverModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Giao lại: <span id="hoTitle"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div id="hoProgress" class="alert alert-info py-2 small"></div>
+          <label class="form-label fw-bold">Giao cho</label>
+          <div id="hoOptions" class="d-grid gap-2 mb-3"></div>
+          <label class="form-label">Ghi chú cho người nhận (tùy chọn)</label>
+          <input type="text" class="form-control" id="hoNote" maxlength="300"
+                 placeholder="VD: còn thiếu 2 bao, đang chờ lấy thêm ở kho">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Hủy</button>
+          <button type="button" class="btn btn-primary" id="hoSaveBtn" onclick="saveHandover()" disabled>Giao lại</button>
         </div>
       </div>
     </div>

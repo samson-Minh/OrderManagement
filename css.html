@@ -67,9 +67,22 @@
   .trip-badge:hover { filter: brightness(.92); }
   .trip-group-row td { font-size: .9rem; }
 
-  .daily-no { display: inline-block; min-width: 28px; padding: 2px 6px; border-radius: 6px;
-              background: #212529; color: #fff; font-size: .8rem; text-align: center; }
   .task-no { font-size: 2.2rem; font-weight: 800; line-height: 1; }
+
+  /* STT trong ngày theo loại xe: K vàng = xe khách, N trắng = xe nhà (xem STT_STYLE trong JavaScript) */
+  .stt { display: inline-block; min-width: 28px; padding: 2px 7px; border-radius: 6px; border: 1px solid #212529;
+         font-size: .8rem; font-weight: 700; text-align: center; white-space: nowrap; vertical-align: middle;
+         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .stt-k { background: #ffc107; color: #000; }
+  .stt-n { background: #fff; color: #000; }
+  .stt-other { background: #212529; color: #fff; }
+  .stt-lg { font-size: 1.6rem; line-height: 1.1; padding: 3px 10px; border-width: 2px; border-radius: 8px; }
+  /* Báo Cáo, cột Order ID: STT nổi bật. K = vàng đậm, N = trắng viền đen dày */
+  .stt-hl { font-size: 1.25rem; line-height: 1.15; padding: 3px 12px; margin-bottom: 3px; border-width: 2px;
+            border-radius: 8px; font-weight: 800; letter-spacing: .5px; min-width: 64px; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .stt-hl.stt-k { background: #ffc107; border-color: #b8860b; color: #000; }
+  .stt-hl.stt-n { background: #fff; border-color: #000; color: #000; }
+  .stt-xl { font-size: 2.2rem; line-height: 1.1; padding: 4px 12px; border-width: 2px; border-radius: 10px; }
 
   /* ========== PHIẾU IN ========== */
   #printArea { display: none; }
@@ -86,6 +99,8 @@
   .slip-company { font-weight: bold; text-transform: uppercase; }
   .slip-no { border: 2px solid #000; padding: 4px 10px; text-align: center; font-weight: bold; }
   .slip-no span { display: block; font-size: 32px; line-height: 1; }
+  .slip-no.stt-k { background: #ffc107; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .slip-no.stt-n, .slip-no.stt-other { background: #fff; color: #000; }
   .slip-title { text-align: center; font-size: 20px; font-weight: bold; margin: 8px 0 2px; }
   .slip-sub { text-align: center; margin-bottom: 8px; }
   .slip-reprint { text-align: center; font-style: italic; font-weight: bold; }

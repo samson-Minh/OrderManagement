@@ -3,10 +3,13 @@
 // ================== CẤU HÌNH ==================
 // Phiên bản code. PHẢI giống APP_VERSION trong JavaScript.html và <meta name="app-version"> trong Index.html.
 // Lệch nhau = chưa dán đủ / chưa deploy bản mới -> màn hình báo đỏ ngay khi mở app.
-const APP_VERSION = '2026-11-30.9';
+const APP_VERSION = '2026-12-07.5';
 
 const CFG = {
   PRINT_VEHICLES: ['XE_KHACH'],           // Loại xe cần in phiếu xuất hàng + giao người kiểm hàng
+  // false = người kiểm TỰ CHỌN đơn trong danh sách chờ ở màn Kiểm Hàng (không tự giao, không email khi in phiếu).
+  // true  = hệ thống tự giao đơn chờ cho người kiểm rảnh (cách cũ).
+  AUTO_DISPATCH: false,
   ST_NEW_XE_NHA: 'Chờ Điều Phối',
   ST_NEW_XE_KHACH: 'Chờ IN Phiếu Xuất Hàng',
   ST_WAIT_LOAD: 'Chờ Xếp Hàng Lên Xe',
@@ -17,7 +20,7 @@ const CFG = {
   CHK_AVAILABLE: 'Available',
   CHK_OFF: 'Off',
   ORDER_DAYS: 30,                         // Báo Cáo: đơn đã đóng (Đã In Hóa Đơn / Hủy) cũ hơn số ngày này không tải (bật "Hiện cả đơn cũ" để xem)
-  DEFAULT_COMPANY: 'Cơ Sở Phúc Đạt'           // Hoặc thêm dòng [Company | Tên công ty] vào sheet Settings
+  DEFAULT_COMPANY: 'Cơ Sở Phích Đạt'           // Hoặc thêm dòng [Company | Tên công ty] vào sheet Settings
 };
 
 // Cột sheet Orders (1-based). K, L, M là cột MỚI.
@@ -38,7 +41,16 @@ const ORDER_COLS = 18;
 // Sheet Products: A Mã | B Tên | C Mô tả | D ĐVT | E Kg/ĐVT
 const PRODUCT_COLS = 5;
 // Sheet Order_Items: A Mã đơn | B Mã SP | C Tên SP | D Số lượng | E Kg/ĐVT (chụp lại lúc tạo đơn)
-const ITEM_COLS = 5;
+//                   | F Đã Kiểm (email người kiểm đã đánh dấu dòng hàng này, trống = chưa kiểm)
+const ITEM_COLS = 6;
+const IC_CHECKED = 6;
+
+/** Sheet Order_Items, bảo đảm đủ cột (sheet cũ chỉ có 5 cột) */
+function itemsSheet_() {
+  const sh = ss_().getSheetByName('Order_Items');
+  ensureCols_(sh, ITEM_COLS);
+  return sh;
+}
 
 // Sheet Checkers: A Email | B Tên | C Trạng Thái (Available/Off) | D Đơn Đang Giữ | E Lần Nhận Cuối
 const CHECKER_SHEET = 'Checkers';
@@ -192,25 +204,68 @@ function withLock_(fn) {
 function sendPendingMails_() {
   const list = pendingMails_;
   pendingMails_ = [];
-  list.forEach(m => m.tripId ? sendTripCheckerEmail_(m.checker, m.tripId) : sendCheckerEmail_(m.checker, m.orderId));
+  list.forEach(m => m.tripId ? sendTripCheckerEmail_(m.checker, m.tripId, m.note) : sendCheckerEmail_(m.checker, m.orderId, m.note));
 }
 
-/** STT trong ngày, tự reset về 1 khi sang ngày mới (theo múi giờ của script). Gọi khi đang giữ lock. */
-function nextDailyNo_() {
+/**
+ * Hiển thị STT kèm chữ loại xe để không nhầm giữa 2 dãy số: XE_KHACH -> "K-3" (nền vàng), XE_NHA -> "N-3" (nền trắng).
+ * Giữ giống STT_STYLE trong JavaScript.html. Loại xe khác: chỉ hiện số.
+ */
+const STT_STYLE = {
+  XE_KHACH: { prefix: 'K', bg: '#ffc107' },
+  XE_NHA: { prefix: 'N', bg: '#ffffff' }
+};
+function sttText_(vehicle, no) {
+  if (no === '' || no == null) return '';
+  const s = STT_STYLE[vehKey_(vehicle)];
+  return s ? s.prefix + '-' + no : String(no);
+}
+/** STT dạng ô màu cho email */
+function sttHtml_(vehicle, no) {
+  const s = STT_STYLE[vehKey_(vehicle)];
+  return `<b style="display:inline-block;padding:1px 8px;border:1px solid #212529;border-radius:6px;` +
+    `background:${s ? s.bg : '#212529'};color:${s ? '#000' : '#fff'}">${escHtml_(sttText_(vehicle, no))}</b>`;
+}
+
+/**
+ * STT trong ngày, đánh RIÊNG cho từng loại xe (XE_KHACH 1, 2, 3...; XE_NHA 1, 2, 3...),
+ * tự reset về 1 khi sang ngày mới (theo múi giờ của script). Gọi khi đang giữ lock.
+ * Bộ đếm lưu ở Script Properties DAILY_NO_DATE_<LOẠI XE> / DAILY_NO_VAL_<LOẠI XE>.
+ * Lấy max với STT lớn nhất hôm nay của loại xe đó trên sheet Orders -> không trùng số
+ * (vd ngày chuyển từ bộ đếm chung sang bộ đếm riêng, hoặc Script Properties bị xóa).
+ */
+function nextDailyNo_(vehicle) {
+  const tz = Session.getScriptTimeZone();
+  const today = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
+  const veh = vehKey_(vehicle) || 'KHAC';
+  const kDate = 'DAILY_NO_DATE_' + veh, kVal = 'DAILY_NO_VAL_' + veh;
   const props = PropertiesService.getScriptProperties();
-  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd');
-  const n = props.getProperty('DAILY_NO_DATE') === today
-    ? Number(props.getProperty('DAILY_NO_VAL') || 0) + 1
-    : 1;
-  props.setProperties({ DAILY_NO_DATE: today, DAILY_NO_VAL: String(n) });
-  return n;
+  const fromProps = props.getProperty(kDate) === today ? Number(props.getProperty(kVal) || 0) : 0;
+
+  let fromSheet = 0;
+  const sh = ss_().getSheetByName('Orders');
+  const n = sh.getLastRow() - 1;
+  if (n > 0) {
+    // Chỉ đọc 200 dòng cuối: đơn hôm nay nằm cuối sheet (appendRow)
+    const start = Math.max(2, sh.getLastRow() - 199);
+    sh.getRange(start, 1, sh.getLastRow() - start + 1, OC.DAILY_NO).getValues().forEach(r => {
+      const created = r[OC.CREATED - 1];
+      if (!(created instanceof Date) || Utilities.formatDate(created, tz, 'yyyyMMdd') !== today) return;
+      if (vehKey_(r[OC.VEHICLE - 1]) !== veh) return;
+      fromSheet = Math.max(fromSheet, Number(r[OC.DAILY_NO - 1]) || 0);
+    });
+  }
+
+  const next = Math.max(fromProps, fromSheet) + 1;
+  props.setProperties({ [kDate]: today, [kVal]: String(next) });
+  return next;
 }
 
 // ================== 3. DỮ LIỆU KHỞI TẠO ==================
 function getInitialData() {
   const ss = ss_();
   ensureCols_(ss.getSheetByName('Orders'), ORDER_COLS);
-  ensureCols_(ss.getSheetByName('Order_Items'), ITEM_COLS);
+  itemsSheet_();
   ensureCols_(ss.getSheetByName('Products'), PRODUCT_COLS);
 
   const custSheet = ss.getSheetByName('Customers');
@@ -232,6 +287,7 @@ function getInitialData() {
     appVersion: APP_VERSION,
     cfg: {
       printVehicles: CFG.PRINT_VEHICLES,
+      autoDispatch: CFG.AUTO_DISPATCH,
       stNewXeNha: CFG.ST_NEW_XE_NHA,
       stNewXeKhach: CFG.ST_NEW_XE_KHACH, stWaitLoad: CFG.ST_WAIT_LOAD, stLoading: CFG.ST_LOADING,
       stDone: CFG.ST_DONE, stCancel: CFG.ST_CANCEL
@@ -246,7 +302,7 @@ function submitOrder(orderData) {
 
     const ss = ss_();
     const ordersSheet = ss.getSheetByName('Orders');
-    const itemsSheet = ss.getSheetByName('Order_Items');
+    const itemsSheet = itemsSheet_();
     const user = Session.getActiveUser().getEmail() || 'Unknown User';
     const timestamp = new Date();
 
@@ -261,7 +317,7 @@ function submitOrder(orderData) {
 
     // XE_KHACH: chờ in phiếu. Người kiểm hàng chỉ được giao SAU KHI in phiếu (xem printOrder).
     const needPrint = isPrintVehicle_(orderData.vehicleType);
-    const dailyNo = nextDailyNo_();
+    const dailyNo = nextDailyNo_(orderData.vehicleType);   // STT riêng theo loại xe
     const status = needPrint ? CFG.ST_NEW_XE_KHACH : CFG.ST_NEW_XE_NHA;
 
     ordersSheet.appendRow([
@@ -276,23 +332,23 @@ function submitOrder(orderData) {
     const pm = productMap_();
     const itemRows = orderData.items.map(item => {
       const p = pm[String(item.productCode).trim()];
-      return [orderId, item.productCode, item.productName, item.quantity, p && p.kg != null ? p.kg : ''];
+      return [orderId, item.productCode, item.productName, item.quantity, p && p.kg != null ? p.kg : '', ''];
     });
     itemsSheet.getRange(itemsSheet.getLastRow() + 1, 1, itemRows.length, ITEM_COLS).setValues(itemRows);
 
-    recordStatusHistory(orderId, 'None', status, `Tạo đơn ${orderData.vehicleType} - STT ${dailyNo}`);
+    recordStatusHistory(orderId, 'None', status, `Tạo đơn ${orderData.vehicleType} - STT ${sttText_(orderData.vehicleType, dailyNo)}`);
 
-    return { success: true, orderId, dailyNo, needPrint };
+    return { success: true, orderId, dailyNo, vehicleType: orderData.vehicleType, needPrint };
   });
 }
 
 // ================== 5. IN / IN LẠI PHIẾU ==================
 function getOrderItems_(orderId) {
-  const sh = ss_().getSheetByName('Order_Items');
+  const sh = itemsSheet_();
   if (sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, ITEM_COLS).getValues()
     .filter(r => r[0] === orderId)
-    .map(r => ({ code: r[1], name: r[2], qty: r[3], kgPerUnit: parseKg_(r[4]) }));
+    .map(r => ({ code: r[1], name: r[2], qty: r[3], kgPerUnit: parseKg_(r[4]), checkedBy: String(r[IC_CHECKED - 1] || '').trim() }));
 }
 
 function readPrintData_(orderId) {
@@ -357,6 +413,10 @@ function printOrder(orderId) {
   return withLock_(() => {
     const sh = ss_().getSheetByName('Orders');
     let p = readPrintData_(orderId);
+    // Đơn đã ghép: chỉ in phiếu xuất hàng gộp của CẢ CHUYẾN (printTripSlip), không in riêng lẻ
+    if (p.data.tripId) {
+      throw new Error(`Đơn ${orderId} thuộc chuyến ${p.data.tripId}: hãy in phiếu xuất hàng của cả chuyến, không in riêng từng đơn.`);
+    }
     const cnt = p.data.printCount + 1;
     sh.getRange(p.rowIndex, OC.PRINT_COUNT).setValue(cnt);
 
@@ -956,6 +1016,8 @@ function dispatchQueue_(skip) {
       const held = tripRows[tripId].find(k => orders[k][OC.CHECKER - 1] && HOLDING_STATUSES.indexOf(orders[k][OC.STATUS - 1]) > -1);
       if (held != null) email = String(orders[held][OC.CHECKER - 1]).trim();
     }
+    // Chế độ tự chọn: đơn nằm trong danh sách chờ, người kiểm tự nhận ở màn Kiểm Hàng (claimOrder)
+    if (!email && !CFG.AUTO_DISPATCH) continue;
     if (!email) {
       const skipped = group.map(k => normEmail_(skip[orders[k][OC.ID - 1]])).filter(Boolean);
       let best = -1;
@@ -991,7 +1053,8 @@ function dispatchQueue_(skip) {
   return assigned;
 }
 
-function sendCheckerEmail_(checker, orderId) {
+/** @param {string=} note dòng thêm vào đầu email (vd: "Được giao lại từ ..., đã kiểm 3/5 dòng") */
+function sendCheckerEmail_(checker, orderId, note) {
   try {
     const p = readPrintData_(orderId).data;
     const url = ScriptApp.getService().getUrl() + '?view=checker';
@@ -1006,10 +1069,11 @@ function sendCheckerEmail_(checker, orderId) {
       `<td ${td} align="right">${it.kg != null ? fmtKg_(it.kg) : '—'}</td></tr>`).join('');
     MailApp.sendEmail({
       to: checker.email,
-      subject: `[Kiểm hàng] STT ${p.dailyNo} - ${orderId} - ${p.customerName}`,
+      subject: `[Kiểm hàng] STT ${sttText_(p.vehicleType, p.dailyNo)} - ${orderId} - ${p.customerName}`,
       htmlBody:
         `<p>Chào ${escHtml_(checker.name)},</p>` +
-        `<p>Bạn được phân công kiểm hàng cho đơn <b>${orderId}</b> (STT trong ngày: <b>${p.dailyNo}</b>).</p>` +
+        `<p>Bạn được phân công kiểm hàng cho đơn <b>${orderId}</b> (STT trong ngày: ${sttHtml_(p.vehicleType, p.dailyNo)}).</p>` +
+        (note ? `<p style="background:#fff3cd;padding:8px">${escHtml_(note)}</p>` : '') +
         `<p>Khách hàng: <b>${escHtml_(p.customerName)}</b><br>Địa chỉ giao: ${escHtml_(p.deliveryAddress)}<br>` +
         `Ngày giao: ${escHtml_(fmtDateVN_(p.deliveryDate))}<br>Loại xe: ${escHtml_(p.vehicleType)}<br>` +
         `Bốc xếp lên: ${escHtml_(p.crewUp || '—')}<br>Bốc xếp xuống: ${escHtml_(p.crewDown || '—')}<br>` +
@@ -1041,7 +1105,7 @@ function aggregateItems_(orders) {
 }
 
 /** Email phân công kiểm hàng cho CẢ CHUYẾN (1 email): khách trên chuyến + hàng đã cộng dồn */
-function sendTripCheckerEmail_(checker, tripId) {
+function sendTripCheckerEmail_(checker, tripId, note) {
   try {
     const t = readTrip_(tripId);
     if (!t) return;
@@ -1053,7 +1117,7 @@ function sendTripCheckerEmail_(checker, tripId) {
     const totalKg = items.reduce((s, a) => s + a.kg, 0);
     const custRows = d.orders.map((o, k) =>
       `<tr><td ${td} align="center">KH${k + 1}</td><td ${td}><b>${escHtml_(o.customerName)}</b><br>` +
-      `<small>${escHtml_(o.orderId)} · STT ${escHtml_(o.dailyNo)}</small></td><td ${td}>${escHtml_(o.deliveryAddress)}</td></tr>`).join('');
+      `<small>${escHtml_(o.orderId)} · STT ${sttHtml_(o.vehicleType, o.dailyNo)}</small></td><td ${td}>${escHtml_(o.deliveryAddress)}</td></tr>`).join('');
     const itemRows = items.map((a, k) =>
       `<tr><td ${td} align="center">${k + 1}</td><td ${td}>${escHtml_(a.name)}</td><td ${td} align="center">${escHtml_(a.unit)}</td>` +
       `<td ${td} align="right"><b>${fmtKg_(a.qty)}</b></td><td ${td} align="right">${a.hasKg ? fmtKg_(a.kg) : '—'}</td></tr>`).join('');
@@ -1063,6 +1127,7 @@ function sendTripCheckerEmail_(checker, tripId) {
       htmlBody:
         `<p>Chào ${escHtml_(checker.name)},</p>` +
         `<p>Bạn được phân công kiểm hàng cho <b>chuyến ${escHtml_(tripId)}</b> (đơn ghép ${d.orders.length} khách).</p>` +
+        (note ? `<p style="background:#fff3cd;padding:8px">${escHtml_(note)}</p>` : '') +
         `<p>Xe: <b>${escHtml_(d.trip.truck || '—')}</b> · Tài xế: <b>${escHtml_(d.trip.driver || '—')}</b>` +
         `${d.trip.driverPhone ? ' · ' + escHtml_(d.trip.driverPhone) : ''}<br>` +
         `Bốc xếp lên: ${escHtml_(d.trip.crewUp || '—')}<br>Bốc xếp xuống: ${escHtml_(d.trip.crewDown || '—')}` +
@@ -1081,20 +1146,240 @@ function sendTripCheckerEmail_(checker, tripId) {
   }
 }
 
-/** Dữ liệu cho màn hình Kiểm Hàng của người đang đăng nhập */
+/**
+ * Dữ liệu cho màn hình Kiểm Hàng của người đang đăng nhập.
+ * - tasks: đơn mình đang giữ (Chờ Xếp Hàng Lên Xe / Đang Lên Hàng).
+ * - pool: danh sách chờ = mọi đơn "Chờ Xếp Hàng Lên Xe" của người khác / chưa ai nhận
+ *   + đơn "Đang Lên Hàng" được trả về (không có người kiểm), cũ nhất trước.
+ * - checkers: người kiểm khác (để chọn khi giao lại), kèm Off / đang giữ đơn nào.
+ */
 function getCheckerBoard() {
   const me = currentUser_();
-  const c = me ? findChecker_(me) : null;
-  const tasks = getOrders().filter(o =>
-    sameEmail_(o.checker, me) && HOLDING_STATUSES.indexOf(o.status) > -1);
+  const { data: chk } = checkerRows_();
+  const nameOf = {};
+  chk.forEach(r => { const e = normEmail_(r[0]); if (e) nameOf[e] = String(r[1] || r[0]).trim(); });
+  const c = me ? chk.find(r => sameEmail_(r[0], me)) : null;
+
+  const open = getOrders().filter(o => HOLDING_STATUSES.indexOf(o.status) > -1);
+  const holding = {};
+  open.forEach(o => {
+    const e = normEmail_(o.checker);
+    if (e) holding[e] = o.tripId || o.orderId;
+    o.checkerName = e ? (nameOf[e] || String(o.checker)) : '';
+  });
+
+  const tasks = open.filter(o => sameEmail_(o.checker, me));
+  const pool = open
+    .filter(o => !sameEmail_(o.checker, me) && (o.status === CFG.ST_WAIT_LOAD || !o.checker))
+    .sort((a, b) => timeOf_(a.createdDate) - timeOf_(b.createdDate));
+  const checkers = chk.filter(r => normEmail_(r[0]) && !sameEmail_(r[0], me)).map(r => {
+    const e = normEmail_(r[0]);
+    return { email: String(r[0]).trim(), name: nameOf[e], off: isOff_(r[2]), holding: holding[e] || '' };
+  });
   return {
     me: me,
     isChecker: !!c,
-    name: c ? c.name : '',
-    off: c ? isOff_(c.status) : false,   // do người kiểm tự đánh dấu
+    name: c ? String(c[1] || c[0]).trim() : '',
+    off: c ? isOff_(c[2]) : false,       // do người kiểm tự đánh dấu
     busy: tasks.length > 0,              // tính từ Orders
-    tasks: tasks
+    tasks: tasks,
+    pool: pool,
+    checkers: checkers,
+    autoDispatch: CFG.AUTO_DISPATCH
   };
+}
+
+/**
+ * Đơn (và các đơn cùng chuyến) mà `me` đang giữ ở một trong các trạng thái `statuses`.
+ * Báo lỗi nếu chính đơn orderId không do `me` giữ hoặc sai trạng thái.
+ * @return {{sh, tripId, list: Array<{r:number, row:Array, id:string}>}}
+ */
+function heldGroup_(orderId, me, statuses) {
+  const sh = ss_().getSheetByName('Orders');
+  const r = findOrderRow_(sh, orderId);
+  if (!r) throw new Error('Không tìm thấy đơn ' + orderId);
+  const row = sh.getRange(r, 1, 1, ORDER_COLS).getValues()[0];
+  if (!sameEmail_(row[OC.CHECKER - 1], me)) throw new Error('Đơn ' + orderId + ' không do bạn đang kiểm');
+  if (statuses.indexOf(row[OC.STATUS - 1]) < 0) {
+    throw new Error(`Đơn ${orderId} đang ở trạng thái "${row[OC.STATUS - 1]}"`);
+  }
+  const tripId = String(row[OC.TRIP - 1] || '').trim();
+  const list = [{ r: r, row: row, id: String(orderId) }];
+  if (tripId) {
+    tripOrderIds_(tripId).forEach(id => {
+      if (id === String(orderId)) return;
+      const rr = findOrderRow_(sh, id);
+      if (!rr) return;
+      const rw = sh.getRange(rr, 1, 1, ORDER_COLS).getValues()[0];
+      if (sameEmail_(rw[OC.CHECKER - 1], me) && statuses.indexOf(rw[OC.STATUS - 1]) > -1) list.push({ r: rr, row: rw, id: id });
+    });
+  }
+  return { sh, tripId, list };
+}
+
+/** Số dòng hàng đã kiểm / tổng số dòng của các đơn trong idSet {orderId:true} */
+function checkProgress_(idSet) {
+  const ish = itemsSheet_();
+  let done = 0, total = 0;
+  if (ish.getLastRow() > 1) {
+    ish.getRange(2, 1, ish.getLastRow() - 1, IC_CHECKED).getValues().forEach(v => {
+      if (!idSet[String(v[0]).trim()]) return;
+      total++;
+      if (String(v[IC_CHECKED - 1] || '').trim()) done++;
+    });
+  }
+  return { done, total };
+}
+
+/**
+ * Nút "Kiểm Hàng" ở danh sách chờ: người kiểm TỰ CHỌN đơn và bắt đầu kiểm.
+ * - Chỉ nhận được đơn chưa có người kiểm, hoặc đơn đã giao cho chính mình.
+ * - "Chờ Xếp Hàng Lên Xe" -> "Đang Lên Hàng". Đơn đang dở (người trước trả về) giữ "Đang Lên Hàng"
+ *   và giữ nguyên các dòng hàng đã đánh dấu kiểm.
+ * - Chuyến xe = 1 đơn: nhận cả chuyến.
+ * - Mỗi người giữ tối đa 1 đơn / 1 chuyến; đang Off thì không nhận được.
+ * Kiểm tra trong lock -> 2 người bấm cùng lúc thì chỉ 1 người nhận được.
+ */
+function claimOrder(orderId) {
+  return withLock_(() => {
+    const me = currentUser_();
+    if (!me) throw new Error('Không xác định được email người dùng');
+    const c = findChecker_(me);
+    if (!c) throw new Error('Email ' + me + ' chưa có trong sheet ' + CHECKER_SHEET);
+    if (isOff_(c.status)) throw new Error('Bạn đang Off. Bấm "Làm việc lại" trước khi nhận đơn.');
+
+    const sh = ss_().getSheetByName('Orders');
+    const orders = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_COLS).getValues() : [];
+    const k = orders.findIndex(r => String(r[OC.ID - 1]).trim() === String(orderId).trim());
+    if (k < 0) throw new Error('Không tìm thấy đơn ' + orderId);
+    const row = orders[k];
+    const status = row[OC.STATUS - 1];
+    if (HOLDING_STATUSES.indexOf(status) < 0) throw new Error(`Đơn ${orderId} đang ở "${status}", không còn chờ kiểm hàng`);
+    const owner = String(row[OC.CHECKER - 1] || '').trim();
+    if (owner && !sameEmail_(owner, me)) {
+      const o = findChecker_(owner);
+      throw new Error(`Đơn ${orderId} đã được ${o ? o.name : owner} nhận kiểm`);
+    }
+    const tripId = String(row[OC.TRIP - 1] || '').trim();
+    const mine = checkerLoad_(orders)[me];
+    if (mine && String(mine) !== (tripId || String(orderId).trim())) {
+      throw new Error(`Bạn đang kiểm ${mine}. Hoàn tất hoặc giao lại đơn đó trước khi nhận đơn mới.`);
+    }
+
+    const now = new Date();
+    const changed = [];
+    orders.forEach((r, i) => {
+      if (i !== k && (!tripId || String(r[OC.TRIP - 1] || '').trim() !== tripId)) return;
+      const st = r[OC.STATUS - 1], ow = String(r[OC.CHECKER - 1] || '').trim();
+      if (HOLDING_STATUSES.indexOf(st) < 0 || (ow && !sameEmail_(ow, me))) return;
+      const id = String(r[OC.ID - 1]).trim();
+      sh.getRange(i + 2, OC.STATUS, 1, 3).setValues([[CFG.ST_LOADING, now, me]]);
+      sh.getRange(i + 2, OC.CHECKER).setValue(me);
+      recordStatusHistory(id, st, CFG.ST_LOADING,
+        (st === CFG.ST_LOADING ? 'Nhận kiểm tiếp đơn đang dở: ' : 'Nhận kiểm hàng, bắt đầu bốc xếp lên: ') +
+        c.name + (tripId ? ` (cả chuyến ${tripId})` : ''));
+      changed.push(id);
+    });
+    ss_().getSheetByName(CHECKER_SHEET).getRange(c.row, 5).setValue(now);  // E: Lần Nhận Cuối
+    SpreadsheetApp.flush();
+    dispatchQueue_(); // cập nhật cột "Đơn Đang Giữ"
+    return { success: true, changed, tripId };
+  });
+}
+
+/**
+ * Đánh dấu / bỏ đánh dấu dòng hàng đã kiểm (Order_Items cột F = email người đánh dấu).
+ * Chỉ người đang kiểm đơn, đơn ở "Đang Lên Hàng". Chuyến xe: áp dụng cho dòng hàng cùng mã
+ * của mọi đơn trong chuyến mà người này đang giữ (khớp với hàng đã cộng dồn trên thẻ chuyến).
+ * @param {string[]} codes mã sản phẩm
+ * @param {boolean} checked
+ * @return {{success, changed, done, total}}
+ */
+function setItemsChecked(orderId, codes, checked) {
+  return withLock_(() => {
+    const me = currentUser_();
+    if (!me) throw new Error('Không xác định được email người dùng');
+    const g = heldGroup_(orderId, me, [CFG.ST_LOADING]);
+    const idSet = {};
+    g.list.forEach(x => { idSet[x.id] = true; });
+    const codeSet = {};
+    (codes || []).forEach(c => { codeSet[String(c).trim()] = true; });
+
+    const ish = itemsSheet_();
+    const n = ish.getLastRow() - 1;
+    if (n < 1) return { success: true, changed: 0, done: 0, total: 0 };
+    const vals = ish.getRange(2, 1, n, IC_CHECKED).getValues();
+    const col = vals.map(v => [v[IC_CHECKED - 1]]);
+    let changed = 0, done = 0, total = 0;
+    vals.forEach((v, i) => {
+      if (!idSet[String(v[0]).trim()]) return;
+      if (codeSet[String(v[1]).trim()]) {
+        // Đã có người đánh dấu thì giữ tên người đó (ai kiểm dòng nào)
+        if (checked && !String(col[i][0] || '').trim()) { col[i][0] = me; changed++; }
+        else if (!checked && String(col[i][0] || '').trim()) { col[i][0] = ''; changed++; }
+      }
+      total++;
+      if (String(col[i][0] || '').trim()) done++;
+    });
+    if (changed) ish.getRange(2, IC_CHECKED, n, 1).setValues(col);
+    return { success: true, changed, done, total };
+  });
+}
+
+/**
+ * Người kiểm giao lại đơn (hoặc cả chuyến) mình đang giữ cho người khác làm tiếp.
+ * Trạng thái và dấu "đã kiểm" của từng dòng hàng được giữ nguyên -> người nhận làm tiếp phần còn lại.
+ * @param {string} toEmail email người nhận (phải có trong Checkers, không Off, không đang giữ đơn khác);
+ *   trống = trả về danh sách chờ, ai cũng nhận tiếp được
+ * @param {string=} note ghi chú cho người nhận (ghi vào lịch sử + email)
+ */
+function handoverOrder(orderId, toEmail, note) {
+  return withLock_(() => {
+    const me = currentUser_();
+    if (!me) throw new Error('Không xác định được email người dùng');
+    const g = heldGroup_(orderId, me, HOLDING_STATUSES);
+    const from = findChecker_(me);
+    const fromName = from ? from.name : me;
+    const text = String(note == null ? '' : note).trim().substring(0, 300);
+
+    let to = null;
+    if (String(toEmail || '').trim()) {
+      to = findChecker_(toEmail);
+      if (!to) throw new Error('Không tìm thấy người kiểm ' + toEmail + ' trong sheet ' + CHECKER_SHEET);
+      if (sameEmail_(to.email, me)) throw new Error('Không thể giao lại cho chính mình');
+      if (isOff_(to.status)) throw new Error(`${to.name} đang Off, không nhận được đơn`);
+      const all = g.sh.getRange(2, 1, g.sh.getLastRow() - 1, ORDER_COLS).getValues();
+      const busy = checkerLoad_(all)[normEmail_(to.email)];
+      if (busy) throw new Error(`${to.name} đang kiểm ${busy}, chưa nhận thêm được`);
+    }
+
+    const idSet = {};
+    g.list.forEach(x => { idSet[x.id] = true; });
+    const p = checkProgress_(idSet);
+    const progress = `đã kiểm ${p.done}/${p.total} dòng hàng`;
+    const now = new Date();
+    g.list.forEach(x => {
+      const st = x.row[OC.STATUS - 1];
+      g.sh.getRange(x.r, OC.UPDATED, 1, 2).setValues([[now, me]]);
+      g.sh.getRange(x.r, OC.CHECKER).setValue(to ? to.email : '');
+      recordStatusHistory(x.id, st, st,
+        `${fromName} giao lại ${to ? 'cho ' + to.name : 'về danh sách chờ'} (${progress})` +
+        (g.tripId ? ` (cả chuyến ${g.tripId})` : '') + (text ? ' — ' + text : ''));
+    });
+
+    if (to) {
+      ss_().getSheetByName(CHECKER_SHEET).getRange(to.row, 5).setValue(now);
+      pendingMails_.push({
+        checker: { email: to.email, name: to.name }, orderId: g.list[0].id, tripId: g.tripId,
+        note: `Được ${fromName} giao lại để kiểm tiếp (${progress}).` + (text ? ' Ghi chú: ' + text : '')
+      });
+    }
+    SpreadsheetApp.flush();
+    const skip = {};
+    g.list.forEach(x => { skip[x.id] = me; });   // tự giao (nếu bật) không giao ngược lại cho mình
+    dispatchQueue_(skip);
+    return { success: true, to: to ? { email: to.email, name: to.name } : null, tripId: g.tripId, done: p.done, total: p.total };
+  });
 }
 
 /**
@@ -1234,7 +1519,7 @@ function getOrdersData(opts) {
   const t0 = Date.now();
   const ss = ss_();
   const ordersSheet = ss.getSheetByName('Orders');
-  const itemsSheet = ss.getSheetByName('Order_Items');
+  const itemsSheet = itemsSheet_();
   if (ordersSheet.getLastRow() <= 1) return { orders: [], hidden: 0, total: 0, ms: 0 };
 
   const ordersData = ordersSheet.getRange(2, 1, ordersSheet.getLastRow() - 1, ORDER_COLS).getValues();
@@ -1262,7 +1547,8 @@ function getOrdersData(opts) {
     const qty = Number(row[3]) || 0;
     itemsMap[row[0]].push({
       code: plain_(row[1]), name: plain_(row[2]), qty: plain_(row[3]), unit: plain_(p.unit || ''), kgPerUnit: kgPerUnit,
-      kg: kgPerUnit != null ? Math.round(qty * kgPerUnit * 100) / 100 : null
+      kg: kgPerUnit != null ? Math.round(qty * kgPerUnit * 100) / 100 : null,
+      checkedBy: String(plain_(row[IC_CHECKED - 1]) || '').trim()   // trống = chưa kiểm
     });
   });
 
@@ -1376,7 +1662,7 @@ function parseDateInput_(s) {
 
 /** Xóa toàn bộ dòng Order_Items của 1 đơn rồi ghi danh sách mới. Gọi khi đang giữ lock. */
 function replaceOrderItems_(orderId, newRows) {
-  const sh = ss_().getSheetByName('Order_Items');
+  const sh = itemsSheet_();
   const id = String(orderId);
   if (sh.getLastRow() > 1) {
     const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(r => String(r[0]));
@@ -1455,12 +1741,18 @@ function updateOrderDetails(orderId, d) {
 
     if (itemChanges.length || !sameOrder) {
       const pm = productMap_();
-      const oldKg = {};
-      oldItems.forEach(i => { if (i.kgPerUnit != null) oldKg[String(i.code).trim()] = i.kgPerUnit; });
+      const oldKg = {}, oldChecked = {};
+      oldItems.forEach(i => {
+        const c = String(i.code).trim();
+        if (i.kgPerUnit != null) oldKg[c] = i.kgPerUnit;
+        if (i.checkedBy) oldChecked[c] = i.checkedBy;
+      });
       const rows = items.map(it => {
         const p = pm[it.code];
         const kg = it.code in oldKg ? oldKg[it.code] : (p && p.kg != null ? p.kg : '');
-        return [orderId, it.code, it.name, it.qty, kg];
+        // Giữ dấu "đã kiểm" nếu số lượng sản phẩm đó không đổi; đổi số lượng -> phải kiểm lại
+        const chk = oldChecked[it.code] && oldQ[it.code] === newQ[it.code] ? oldChecked[it.code] : '';
+        return [orderId, it.code, it.name, it.qty, kg, chk];
       });
       replaceOrderItems_(orderId, rows);
     }
@@ -1557,9 +1849,8 @@ function setupXeKhachFeature() {
     .setValues([['STT Ngày', 'Người Kiểm Hàng', 'Số Lần In', 'Bốc Xếp Lên', 'Bốc Xếp Xuống', 'Mã Chuyến', 'Tài Xế', 'Xe']])
     .setFontWeight('bold');
 
-  const ish = ss.getSheetByName('Order_Items');
-  ensureCols_(ish, ITEM_COLS);
-  ish.getRange(1, 5).setValue('Kg/ĐVT').setFontWeight('bold');
+  const ish = itemsSheet_();
+  ish.getRange(1, 5, 1, 2).setValues([['Kg/ĐVT', 'Đã Kiểm']]).setFontWeight('bold');
 
   const psh = ss.getSheetByName('Products');
   ensureCols_(psh, PRODUCT_COLS);

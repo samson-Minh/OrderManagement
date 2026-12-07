@@ -2,7 +2,7 @@
   window.__appJsLoaded = true; // cho bộ canh giờ khởi động trong Index.html
 
   // Phải giống APP_VERSION trong Code.gs và <meta name="app-version"> trong Index.html
-  const APP_VERSION = '2026-11-30.9';
+  const APP_VERSION = '2026-12-07.5';
 
   // ================= BÁO LỖI LÊN MÀN HÌNH =================
   // Mọi lỗi JavaScript đều hiện thành dải đỏ trên cùng, không để app treo im lặng ở "Loading..."
@@ -376,14 +376,14 @@
         showView('dashboard');
         if (res.needPrint && isMobile()) {
           // Điện thoại: không hỏi in, phiếu sẽ được in sau bằng nút "In Phiếu" ở danh sách đơn
-          alert(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.\nĐơn đang chờ in phiếu xuất hàng.`);
+          alert(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.\nĐơn đang chờ in phiếu xuất hàng.`);
         } else if (res.needPrint) {
           // Máy tính: hỏi in ngay; nếu không, có thể bấm "In Phiếu" ở danh sách đơn sau
-          if (confirm(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.\nIn phiếu xuất hàng ngay?`)) {
+          if (confirm(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.\nIn phiếu xuất hàng ngay?`)) {
             printSlip(res.orderId, null, true);
           }
         } else {
-          alert(`Đã tạo đơn ${res.orderId} - STT ${res.dailyNo}.`);
+          alert(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.`);
         }
       })
       .withFailureHandler(err => { resetBtn(); alert('Lỗi: ' + err.message); })
@@ -434,9 +434,9 @@
             <div class="slip-company">${esc(d.companyName)}</div>
             <div>Người lập: ${esc(d.createdBy)}</div>
           </div>
-          <div class="slip-no">STT<span>${esc(d.dailyNo)}</span></div>
+          <div class="slip-no ${sttStyle(d.vehicleType).cls}">STT<span>${esc(sttText(d.vehicleType, d.dailyNo))}</span></div>
         </div>
-        <div class="slip-title">PHIẾU ĐẶT HÀNG</div>
+        <div class="slip-title">PHIẾU XUẤT KHO</div>
         <div class="slip-sub">Số: <b>${esc(d.orderId)}</b> &nbsp;—&nbsp; ${fmtDateTime(d.createdDate)}</div>
         ${d.printCount > 1 ? `<div class="slip-reprint">(BẢN IN LẠI - lần ${d.printCount})</div>` : ''}
         <table class="slip-info">
@@ -478,6 +478,8 @@
    */
   function printSlip(orderId, btn, skipConfirm) {
     const o = appData.orders.find(x => x.orderId === orderId);
+    // Đơn đã ghép: in phiếu gộp của CẢ CHUYẾN, không in riêng lẻ
+    if (o && o.tripId) { printTripOfOrder(o, btn); return; }
     const isFirst = o && o.status === appData.cfg.stNewXeKhach;
     const label = isFirst ? 'In phiếu xuất hàng ' : (o && o.printCount > 0 ? 'In lại phiếu ' : 'In phiếu ');
     if (!skipConfirm && !confirm(label + orderId + '?')) return;
@@ -490,7 +492,7 @@
         if (res.firstPrint) {
           const who = res.checker
             ? `Đã giao cho người kiểm hàng: ${res.checker.name} (${res.checker.email}).`
-            : 'Hiện chưa có người kiểm hàng rảnh — đơn đã vào hàng chờ, sẽ tự giao khi có người rảnh.';
+            : queuedMsg(false);
           setTimeout(() => alert(`Đơn ${orderId} chuyển sang "${appData.cfg.stWaitLoad}".\n${who}\nNếu máy in lỗi, bấm "In Lại" ở danh sách đơn.`), 500);
           loadOrders();
         } else if (o && !o.printCount) {
@@ -501,9 +503,44 @@
       .printOrder(orderId);
   }
 
-  /** Nút in cho 1 đơn: "In Phiếu" (lần đầu) hoặc "In Lại" */
+  /**
+   * Nút in của 1 đơn thuộc chuyến: in phiếu xuất hàng gộp cho TẤT CẢ đơn đã ghép trong chuyến.
+   * Hỏi xác nhận kèm danh sách đơn sẽ in.
+   */
+  function printTripOfOrder(o, btn) {
+    const tid = o.tripId;
+    if (tripState && tripState.tripId === tid && tripState.dirty) {
+      alert(`Chuyến ${tid} có thay đổi chưa lưu. Bấm "Lưu Đơn Ghép" trước khi in.`); return;
+    }
+    if (editState && editState.dirty) {
+      alert(`Đơn ${editState.orderId} đang sửa chưa lưu. Bấm "Lưu đơn" hoặc "Hủy" trước khi in.`); return;
+    }
+    const mates = appData.orders.filter(x => x.tripId === tid);
+    if (!confirm(`Đơn ${o.orderId} đã ghép vào chuyến ${tid}.\n` +
+        `In phiếu xuất hàng gộp cho CẢ CHUYẾN (${mates.length} đơn):\n` +
+        mates.map(x => `  • ${x.orderId} – ${x.customerName}`).join('\n') +
+        '\n\n(Đơn đã ghép không in riêng lẻ.)')) return;
+
+    const done = btn ? spinnerBtn(btn, 'Đang in...') : () => {};
+    gsRun('printTripSlip', tid)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không in được: ' + res.error); return; }
+        if (tripState && tripState.tripId === tid) { tripState.printCount = res.printData.trip.printCount; updateTripHeader(); }
+        printFitA5(buildTripSlipHtml(res.printData));
+        if (currentModalOrder && document.querySelector('#orderDetailsModal.show')) loadModalHistory(currentModalOrder);
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  /** Nút in cho 1 đơn: "In Phiếu" (lần đầu) hoặc "In Lại". Đơn đã ghép: "In phiếu chuyến" (cả chuyến) */
   function printButton(o, cls) {
     const id = esc(o.orderId);
+    if (o.tripId) {
+      return `<button class="btn btn-sm btn-outline-success ${cls || ''}" onclick="printSlip('${id}', this)"
+                title="In phiếu xuất hàng gộp cho tất cả đơn trong chuyến ${escAttr(o.tripId)}">
+                <i class="bi bi-printer"></i> In phiếu chuyến</button>`;
+    }
     if (o.status === appData.cfg.stNewXeKhach) {
       return `<button class="btn btn-sm btn-primary ${cls || ''}" onclick="printSlip('${id}', this)">
                 <i class="bi bi-printer"></i> In Phiếu</button>`;
@@ -698,8 +735,35 @@
     return 'status-' + statusKey(status);
   }
 
+  // STT trong ngày đánh riêng theo loại xe -> luôn hiện kèm chữ + màu để không nhầm 2 dãy số.
+  // Giữ giống STT_STYLE trong Code.gs. Loại xe khác: chỉ hiện số, nền đen.
+  const STT_STYLE = {
+    XE_KHACH: { prefix: 'K', cls: 'stt-k' },   // xe khách: vàng, chữ K
+    XE_NHA: { prefix: 'N', cls: 'stt-n' }      // xe nhà: trắng, chữ N
+  };
+  function sttStyle(vehicle) { return STT_STYLE[vehKey(vehicle)] || { prefix: '', cls: 'stt-other' }; }
+  /** "K-3" / "N-3" (dùng trong chữ thường: thông báo, phiếu in, tìm kiếm) */
+  function sttText(vehicle, no) {
+    if (no === '' || no == null) return '';
+    const s = sttStyle(vehicle);
+    return s.prefix ? s.prefix + '-' + no : String(no);
+  }
+  /** Ô STT có màu. size: '' | 'lg' | 'xl' */
+  function sttBadge(vehicle, no, size) {
+    if (no === '' || no == null) return '';
+    return `<span class="stt ${sttStyle(vehicle).cls}${size ? ' stt-' + size : ''}" title="STT trong ngày · ${escAttr(vehicle)}">` +
+      `${esc(sttText(vehicle, no))}</span>`;
+  }
+
+  /** Chuỗi để tìm STT: "K-3 K3 3" -> gõ k3 / k-3 / 3 đều tìm được */
+  function sttSearch(o) {
+    if (o.dailyNo === '' || o.dailyNo == null) return '';
+    const t = sttText(o.vehicleType, o.dailyNo);
+    return t + ' ' + t.replace('-', '') + ' ' + o.dailyNo;
+  }
+
   function dailyNoBadge(o) {
-    return o.dailyNo ? ` <span class="daily-no" title="STT trong ngày">#${esc(o.dailyNo)}</span>` : '';
+    return o.dailyNo ? ' ' + sttBadge(o.vehicleType, o.dailyNo) : '';
   }
 
   /** @param {boolean=} groupByTrip chèn dòng tiêu đề trước mỗi chuyến (data đã được sắp theo chuyến) */
@@ -726,7 +790,7 @@
       }
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><strong>${esc(o.orderId)}</strong>${dailyNoBadge(o)}</td>
+        <td class="text-nowrap">${o.dailyNo ? sttBadge(o.vehicleType, o.dailyNo, 'hl') + '<br>' : ''}<strong class="small">${esc(o.orderId)}</strong></td>
         <td>${new Date(o.createdDate).toLocaleDateString('vi-VN')}</td>
         <td>${esc(o.customerName)}</td>
         <td><small>${esc(o.productSummary)}</small>${o.totalKg ? `<br><small class="text-muted">${fmtKg(o.totalKg)} kg</small>` : ''}</td>
@@ -769,7 +833,7 @@
     document.getElementById('modAddress').innerText = order.deliveryAddress;
     document.getElementById('modVehicle').innerText = order.vehicleType + (order.tripId ? ` · Chuyến ${order.tripId}` : '') +
       (order.truck ? ` · Xe ${order.truck}` : '') + (order.driver ? ` · Tài xế ${order.driver}` : '');
-    document.getElementById('modDailyNo').innerText = order.dailyNo || '-';
+    document.getElementById('modDailyNo').innerHTML = sttBadge(order.vehicleType, order.dailyNo) || '-';
     document.getElementById('modChecker').innerText = order.checker || '-';
     showModalRemarks(order.remarks);
     document.getElementById('modPrintBox').innerHTML = printButton(order, 'mt-2');
@@ -1055,7 +1119,7 @@
       !tripState.orderIds.includes(o.orderId) && isOpenOrder(o) && canTrip(o) &&
       (!o.tripId || o.tripId === tripState.tripId) &&
       (!sameDay || dateKey(o.deliveryDate) === day) &&
-      words.every(w => normVN(`${o.orderId} ${o.customerName} ${o.deliveryAddress} ${o.dailyNo}`).includes(w)));
+      words.every(w => normVN(`${o.orderId} ${o.customerName} ${o.deliveryAddress} ${sttSearch(o)}`).includes(w)));
 
     if (!cands.length) {
       list.innerHTML = `<div class="list-group-item text-muted small">Không có đơn phù hợp${sameDay
@@ -1217,11 +1281,17 @@
       const key = String(i.code).trim() + '|' + (i.unit || '');
       let a = map.get(key);
       if (!a) {
-        a = { code: i.code, name: i.name, unit: i.unit || '', qty: 0, kg: 0, hasKg: false, missingKg: false, parts: [] };
+        a = { code: i.code, name: i.name, unit: i.unit || '', qty: 0, kg: 0, hasKg: false, missingKg: false, parts: [],
+              lines: 0, checkedLines: 0, checkedBy: [] };   // dấu "đã kiểm" (màn Kiểm Hàng)
         map.set(key, a);
       }
       const q = Number(i.qty) || 0;
       a.qty += q;
+      a.lines++;
+      if (i.checkedBy) {
+        a.checkedLines++;
+        if (!a.checkedBy.includes(i.checkedBy)) a.checkedBy.push(i.checkedBy);
+      }
       if (i.kg != null) { a.kg += Number(i.kg); a.hasKg = true; } else a.missingKg = true;
       const p = a.parts.find(x => x.stop === k + 1);
       if (p) p.qty += q; else a.parts.push({ stop: k + 1, qty: q });
@@ -1261,7 +1331,7 @@
     const custRows = d.orders.map((o, k) => `
       <div class="trip-cust">
         <b>KH${k + 1}. ${esc(o.customerName)}</b>
-        <small>(${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''})</small>
+        <small>(${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(sttText(o.vehicleType, o.dailyNo)) : ''})</small>
         — ${esc(o.deliveryAddress)} — <b>${fmtKg(orderKg(o))} kg</b>
         ${o.remarks ? `<div class="trip-cust-note">Ghi chú: ${esc(o.remarks)}</div>` : ''}
       </div>`).join('');
@@ -1346,7 +1416,7 @@
     const rows = d.orders.map((o, k) => `
       <tr>
         <td style="text-align:center">${k + 1}</td>
-        <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(o.dailyNo) : ''}</small></td>
+        <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(sttText(o.vehicleType, o.dailyNo)) : ''}</small></td>
         <td>${esc(o.deliveryAddress)}</td>
         <td>${o.items.map(i => `${esc(i.name)}: <b>${esc(i.qty)}</b> ${esc(i.unit)}`).join('<br>')}</td>
         <td style="text-align:right">${fmtKg(kgOf(o))}</td>
@@ -1602,7 +1672,8 @@
     const o = appData.orders.find(x => x.orderId === orderId) || {};
     const old = o.checker || '(chưa có)';
     if (!confirm(`Giao lại ${o.tripId ? 'CẢ CHUYẾN ' + o.tripId + ' (gồm đơn ' + orderId + ')' : 'đơn ' + orderId}?\n` +
-      `Người kiểm hiện tại: ${old}\nĐơn sẽ quay về "${appData.cfg.stWaitLoad}" và giao cho người rảnh khác.`)) return;
+      `Người kiểm hiện tại: ${old}\nĐơn sẽ quay về "${appData.cfg.stWaitLoad}" và ` +
+      (appData.cfg.autoDispatch ? 'giao cho người rảnh khác.' : 'nằm trong danh sách chờ ở màn Kiểm Hàng.'))) return;
     const setOldOff = !!o.checker &&
       confirm(`Chuyển ${o.checker} sang Off (vắng mặt) để không nhận đơn mới?\nOK = Off · Cancel = vẫn để làm việc`);
     btn.disabled = true;
@@ -1612,7 +1683,7 @@
         if (!res.success) { alert('Không giao lại được: ' + res.error); return; }
         alert(res.checker
           ? `Đã giao lại cho: ${res.checker.name} (${res.checker.email}).`
-          : 'Hiện chưa có người kiểm rảnh — đơn nằm trong hàng chờ, sẽ tự giao khi có người rảnh.');
+          : queuedMsg(!!o.tripId));
         bootstrap.Modal.getInstance(document.getElementById('orderDetailsModal')).hide();
         loadOrders();
       })
@@ -1653,9 +1724,17 @@
     if (newStatus === appData.cfg.stWaitLoad) {
       lines.push(res.checker
         ? `Đã giao kiểm hàng${res.tripId ? ' cả chuyến ' + res.tripId : ''} cho: ${res.checker.name} (${res.checker.email}).`
-        : 'Hiện chưa có người kiểm hàng rảnh — ' + (res.tripId ? 'chuyến' : 'đơn') + ' đã vào hàng chờ, sẽ tự giao khi có người rảnh.');
+        : queuedMsg(!!res.tripId));
     }
     if (lines.length) alert(lines.join('\n\n'));
+  }
+
+  /** Thông báo khi đơn vào danh sách chờ kiểm hàng mà chưa giao cho ai */
+  function queuedMsg(isTrip) {
+    const what = isTrip ? 'Chuyến' : 'Đơn';
+    return appData.cfg.autoDispatch
+      ? `Hiện chưa có người kiểm hàng rảnh — ${what.toLowerCase()} đã vào hàng chờ, sẽ tự giao khi có người rảnh.`
+      : `${what} đã vào danh sách chờ ở màn Kiểm Hàng — người kiểm hàng sẽ tự chọn để kiểm.`;
   }
 
   function saveStatusUpdate() {
@@ -1805,11 +1884,11 @@
 
     if (!b.me) {
       info.innerHTML = '<span class="text-danger">Không xác định được email đăng nhập. Kiểm tra cách deploy Web App.</span>';
-      toggle.style.display = 'none'; box.innerHTML = ''; return;
+      toggle.style.display = 'none'; box.innerHTML = ''; renderCheckerPool(); return;
     }
     if (!b.isChecker) {
       info.innerHTML = `<span class="text-danger">Email <b>${esc(b.me)}</b> chưa có trong sheet Checkers.</span>`;
-      toggle.style.display = 'none'; box.innerHTML = ''; return;
+      toggle.style.display = 'none'; box.innerHTML = ''; renderCheckerPool(); return;
     }
 
     // off: tự đánh dấu; busy: đang giữ đơn (tính từ Orders)
@@ -1817,7 +1896,9 @@
       ? '<span class="badge bg-secondary">Off — không nhận đơn mới</span>'
       : b.busy
         ? '<span class="badge bg-warning text-dark">Đang kiểm đơn</span>'
-        : '<span class="badge bg-success">Rảnh — sẽ được giao đơn tiếp theo</span>';
+        : (b.autoDispatch
+          ? '<span class="badge bg-success">Rảnh — sẽ được giao đơn tiếp theo</span>'
+          : '<span class="badge bg-success">Rảnh — chọn đơn ở danh sách chờ bên dưới</span>');
     info.innerHTML = `Xin chào <b>${esc(b.name)}</b> <small class="text-muted">(${esc(b.me)})</small> — ${badge}`;
 
     toggle.style.display = 'inline-block';
@@ -1829,67 +1910,133 @@
     }
 
     if (b.tasks.length === 0) {
-      box.innerHTML = '<div class="col-12 text-center text-muted py-4">Bạn chưa có đơn cần kiểm.</div>';
-      return;
+      box.innerHTML = '<div class="col-12 text-muted py-2">Bạn chưa có đơn đang kiểm. Chọn đơn ở danh sách chờ bên dưới.</div>';
+    } else {
+      // Chuyến xe = 1 đơn: các đơn cùng chuyến gộp thành 1 thẻ
+      const tripGroups = {};
+      b.tasks.forEach(o => { if (o.tripId) (tripGroups[o.tripId] = tripGroups[o.tripId] || []).push(o); });
+      const singles = b.tasks.filter(o => !o.tripId);
+      box.innerHTML = Object.keys(tripGroups).map(tid => tripTaskCard(tid, tripGroups[tid])).join('') +
+        singles.map(singleTaskCard).join('');
     }
+    renderCheckerPool();
+  }
 
-    // Chuyến xe = 1 đơn: các đơn cùng chuyến gộp thành 1 thẻ
-    const tripGroups = {};
-    b.tasks.forEach(o => { if (o.tripId) (tripGroups[o.tripId] = tripGroups[o.tripId] || []).push(o); });
-    const singles = b.tasks.filter(o => !o.tripId);
-    box.innerHTML = Object.keys(tripGroups).map(tid => tripTaskCard(tid, tripGroups[tid])).join('') + singles.map(o => {
-      const id = esc(o.orderId);
-      const action = o.status === appData.cfg.stWaitLoad
-        ? `<button class="btn btn-warning w-100 btn-lg" onclick="checkerAction('startLoading','${id}',this)">
-             <i class="bi bi-clipboard-check"></i> Kiểm Hàng</button>`
-        : `<button class="btn btn-success w-100 btn-lg" onclick="checkerAction('finishLoading','${id}',this)">
-             <i class="bi bi-truck"></i> Đã Bốc Xếp Xong</button>`;
-      const items = o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span><b>${esc(i.qty)}</b></li>`).join('');
-      return `
-        <div class="col-12 col-md-6 col-xl-4">
-          <div class="card shadow-sm h-100">
-            <div class="card-body">
-              <div class="d-flex justify-content-between align-items-start mb-2">
-                <div><div class="text-muted small">STT</div><div class="task-no">${esc(o.dailyNo)}</div></div>
-                <div class="text-end">
-                  <strong>${id}</strong><br>
-                  <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span>
-                </div>
+  /** Số dòng hàng đã đánh dấu kiểm / tổng số dòng của 1 nhóm đơn */
+  function checkCount(orders) {
+    let done = 0, total = 0;
+    orders.forEach(o => (o.items || []).forEach(i => { total++; if (i.checkedBy) done++; }));
+    return { done, total };
+  }
+
+  function checkProgressHtml(p) {
+    const pct = p.total ? Math.round(p.done * 100 / p.total) : 0;
+    const full = p.total > 0 && p.done === p.total;
+    return `
+      <div class="d-flex justify-content-between small mb-1">
+        <span>Tiến độ kiểm</span><b class="${full ? 'text-success' : ''}">${p.done}/${p.total} dòng hàng</b></div>
+      <div class="progress mb-2" style="height:8px">
+        <div class="progress-bar ${full ? 'bg-success' : 'bg-warning'}" style="width:${pct}%"></div></div>`;
+  }
+
+  /** Tên người kiểm theo email (để hiện ai đã đánh dấu dòng hàng) */
+  function checkerNameOf(email) {
+    const b = checkerBoard;
+    if (!email) return '';
+    if (b && String(email).toLowerCase() === String(b.me).toLowerCase()) return 'bạn';
+    const c = b && b.checkers.find(x => x.email.toLowerCase() === String(email).toLowerCase());
+    return c ? c.name : email;
+  }
+
+  /**
+   * 1 dòng hàng có ô đánh dấu đã kiểm.
+   * @param {string[]} by email những người đã đánh dấu (rỗng = chưa kiểm)
+   */
+  function checkLineHtml(orderId, code, nameHtml, qtyText, checked, by) {
+    const who = checked && by.length ? `<br><small class="text-success">✓ ${esc(by.map(checkerNameOf).join(', '))}</small>` : '';
+    return `
+      <label class="d-flex align-items-start gap-2 py-1 border-bottom" style="cursor:pointer">
+        <input type="checkbox" class="form-check-input mt-1 flex-shrink-0" style="width:1.4em;height:1.4em"
+               data-oid="${escAttr(orderId)}" data-code="${escAttr(code)}" ${checked ? 'checked' : ''} onchange="toggleItemCheck(this)">
+        <span class="flex-grow-1 ${checked ? 'text-muted' : ''}">${nameHtml}${who}</span>
+        <b class="text-nowrap ms-2">${qtyText}</b>
+      </label>`;
+  }
+
+  /** Nút hành động trên thẻ "đơn tôi đang kiểm" */
+  function taskActionsHtml(orderId, tripId, loading, p) {
+    const id = escAttr(orderId), tid = escAttr(tripId || '');
+    const suffix = tripId ? ' cả chuyến' : '';
+    const main = loading
+      ? `<button class="btn btn-success w-100 btn-lg" onclick="checkerAction('finishLoading','${id}',this,'${tid}')">
+           <i class="bi bi-truck"></i> Đã Bốc Xếp Xong${suffix}</button>`
+      : `<button class="btn btn-warning w-100 btn-lg" onclick="claimOrderUI('${id}',this,'${tid}')">
+           <i class="bi bi-clipboard-check"></i> Kiểm Hàng${suffix}</button>`;
+    const markAll = loading && p.done < p.total
+      ? `<button class="btn btn-outline-success btn-sm flex-fill" onclick="markAllChecked('${id}','${tid}',this)">
+           <i class="bi bi-check2-all"></i> Đánh dấu tất cả</button>` : '';
+    return `${main}
+      <div class="d-flex gap-2 mt-2">
+        ${markAll}
+        <button class="btn btn-outline-primary btn-sm flex-fill" onclick="openHandover('${id}','${tid}')">
+          <i class="bi bi-arrow-left-right"></i> Giao lại cho người khác</button>
+      </div>`;
+  }
+
+  /** Thẻ "đơn tôi đang kiểm" cho 1 đơn lẻ */
+  function singleTaskCard(o) {
+    const id = esc(o.orderId);
+    const loading = o.status === appData.cfg.stLoading;
+    const p = checkCount([o]);
+    const items = loading
+      ? o.items.map(i => checkLineHtml(o.orderId, i.code, esc(i.name), `${esc(i.qty)} ${esc(i.unit || '')}`,
+          !!i.checkedBy, i.checkedBy ? [i.checkedBy] : [])).join('')
+      : o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span><b>${esc(i.qty)}</b></li>`).join('');
+    return `
+      <div class="col-12 col-md-6 col-xl-4">
+        <div class="card shadow-sm h-100 border-warning">
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-2">
+              <div><div class="text-muted small">STT</div>${sttBadge(o.vehicleType, o.dailyNo, 'xl')}</div>
+              <div class="text-end">
+                <strong>${id}</strong><br>
+                <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span>
               </div>
-              <div class="fw-bold">${esc(o.customerName)}</div>
-              <small class="text-muted d-block">${esc(o.deliveryAddress)}</small>
-              <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)}</small>
-              ${o.remarks ? `<div class="alert alert-info py-1 px-2 small mb-2">${esc(o.remarks)}</div>` : ''}
-              <ul class="list-unstyled small border-top pt-2 mb-3">${items}</ul>
-              ${action}
-              <button class="btn btn-link btn-sm w-100 mt-1" onclick="printSlip('${id}', this)">
-                <i class="bi bi-printer"></i> In lại phiếu</button>
             </div>
+            <div class="fw-bold">${esc(o.customerName)}</div>
+            <small class="text-muted d-block">${esc(o.deliveryAddress)}</small>
+            <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)} · ${fmtKg(o.totalKg)} kg</small>
+            ${o.remarks ? `<div class="alert alert-info py-1 px-2 small mb-2">${esc(o.remarks)}</div>` : ''}
+            ${loading ? checkProgressHtml(p) : ''}
+            ${loading ? `<div class="small mb-3">${items}</div>` : `<ul class="list-unstyled small border-top pt-2 mb-3">${items}</ul>`}
+            ${taskActionsHtml(o.orderId, '', loading, p)}
+            <button class="btn btn-link btn-sm w-100 mt-1" onclick="printSlip('${escAttr(o.orderId)}', this)">
+              <i class="bi bi-printer"></i> In lại phiếu</button>
           </div>
-        </div>`;
-    }).join('');
+        </div>
+      </div>`;
   }
 
   /** Thẻ Kiểm Hàng cho 1 chuyến xe (đơn ghép): khách trên chuyến + hàng đã cộng dồn, nút áp dụng cho cả chuyến */
   function tripTaskCard(tripId, orders) {
     const first = orders[0];
-    const id = escAttr(first.orderId);
     const tid = escAttr(tripId);
-    const waiting = orders.some(o => o.status === appData.cfg.stWaitLoad);
-    const action = waiting
-      ? `<button class="btn btn-warning w-100 btn-lg" onclick="checkerAction('startLoading','${id}',this,'${tid}')">
-           <i class="bi bi-clipboard-check"></i> Kiểm Hàng cả chuyến</button>`
-      : `<button class="btn btn-success w-100 btn-lg" onclick="checkerAction('finishLoading','${id}',this,'${tid}')">
-           <i class="bi bi-truck"></i> Đã Bốc Xếp Xong cả chuyến</button>`;
+    const loading = !orders.some(o => o.status === appData.cfg.stWaitLoad);
+    const p = checkCount(orders);
     const kg = round2(orders.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
     const customers = orders.map((o, k) => `
-      <li><b>KH${k + 1}</b> ${esc(o.customerName)} <small class="text-muted">· ${esc(o.orderId)} · STT ${esc(o.dailyNo)}</small>
+      <li><b>KH${k + 1}</b> ${esc(o.customerName)} <small class="text-muted">· ${esc(o.orderId)} ·</small> ${sttBadge(o.vehicleType, o.dailyNo)}
         <br><small class="text-muted">${esc(o.deliveryAddress)}</small>
         ${o.remarks ? `<br><small class="text-info-emphasis">Ghi chú: ${esc(o.remarks)}</small>` : ''}</li>`).join('');
-    const items = aggregateTripItems(orders).map(a => `
-      <li class="d-flex justify-content-between"><span>${esc(a.name)}
-        ${orders.length > 1 ? `<br><small class="text-muted">${a.parts.map(p => `KH${p.stop}: ${fmtKg(p.qty)}`).join(' · ')}</small>` : ''}</span>
-        <b class="text-nowrap ms-2">${fmtKg(a.qty)} ${esc(a.unit)}</b></li>`).join('');
+    const agg = aggregateTripItems(orders);
+    const partsHtml = a => orders.length > 1
+      ? `<br><small class="text-muted">${a.parts.map(x => `KH${x.stop}: ${fmtKg(x.qty)}`).join(' · ')}</small>` : '';
+    const items = loading
+      ? agg.map(a => checkLineHtml(first.orderId, a.code, esc(a.name) + partsHtml(a), `${fmtKg(a.qty)} ${esc(a.unit)}`,
+          a.lines > 0 && a.checkedLines === a.lines, a.checkedBy)).join('')
+      : agg.map(a => `
+          <li class="d-flex justify-content-between"><span>${esc(a.name)}${partsHtml(a)}</span>
+          <b class="text-nowrap ms-2">${fmtKg(a.qty)} ${esc(a.unit)}</b></li>`).join('');
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100 border-success">
@@ -1905,10 +2052,102 @@
               · Giao: ${fmtDate(first.deliveryDate)}</div>
             <ol class="list-unstyled small mb-2">${customers}</ol>
             <div class="small fw-bold border-top pt-2">Hàng xuất (đã cộng dồn)</div>
-            <ul class="list-unstyled small mb-3">${items}</ul>
-            ${action}
+            ${loading ? checkProgressHtml(p) : ''}
+            ${loading ? `<div class="small mb-3">${items}</div>` : `<ul class="list-unstyled small mb-3">${items}</ul>`}
+            ${taskActionsHtml(first.orderId, tripId, loading, p)}
             <button class="btn btn-link btn-sm w-100 mt-1" onclick="printTripSlipById('${tid}', this)">
               <i class="bi bi-printer"></i> In lại phiếu xuất hàng chuyến</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // ---------- Danh sách đơn chờ xếp hàng lên xe ----------
+  /** Tất cả đơn "Chờ Xếp Hàng Lên Xe" (+ đơn đang dở được trả về). Người kiểm tự chọn đơn để kiểm. */
+  function renderCheckerPool() {
+    const b = checkerBoard;
+    const box = document.getElementById('chkPool');
+    const hint = document.getElementById('chkPoolHint');
+    const countEl = document.getElementById('chkPoolCount');
+    if (!b) return;
+    const pool = b.pool || [];
+
+    // Chuyến xe = 1 thẻ
+    const groups = [];
+    const byTrip = {};
+    pool.forEach(o => {
+      if (!o.tripId) { groups.push({ tripId: '', orders: [o] }); return; }
+      if (!byTrip[o.tripId]) { byTrip[o.tripId] = { tripId: o.tripId, orders: [] }; groups.push(byTrip[o.tripId]); }
+      byTrip[o.tripId].orders.push(o);
+    });
+    countEl.textContent = groups.length;
+
+    const canPick = b.isChecker && !!b.me;
+    hint.innerHTML = !canPick ? ''
+      : b.off ? '<span class="text-danger">Bạn đang Off — bấm "Làm việc lại" để nhận đơn.</span>'
+      : b.busy ? '<span class="text-warning-emphasis">Bạn đang kiểm 1 đơn — hoàn tất hoặc giao lại đơn đó trước khi nhận đơn mới.</span>'
+      : 'Chọn đơn muốn kiểm rồi bấm <b>Kiểm Hàng</b>. Đơn cũ nhất ở trên cùng.';
+
+    const q = normVN(document.getElementById('chkPoolSearch').value).trim();
+    const shown = !q ? groups : groups.filter(g => g.orders.some(o =>
+      normVN([sttSearch(o), o.orderId, o.customerName, o.deliveryAddress, o.tripId, o.truck, o.driver,
+        o.productSummary, o.checkerName].join(' ')).includes(q)));
+
+    if (!groups.length) {
+      box.innerHTML = '<div class="col-12 text-center text-muted py-4">Không có đơn nào đang chờ xếp hàng lên xe.</div>';
+      return;
+    }
+    if (!shown.length) {
+      box.innerHTML = '<div class="col-12 text-center text-muted py-4">Không tìm thấy đơn phù hợp.</div>';
+      return;
+    }
+    box.innerHTML = shown.map(g => poolCard(g.orders, g.tripId, canPick && !b.off && !b.busy)).join('');
+  }
+
+  function poolCard(orders, tripId, canPick) {
+    const first = orders[0];
+    const owner = orders.find(o => o.checker);                 // đã giao cho người khác (chưa bắt đầu)
+    const resumed = orders.some(o => o.status === appData.cfg.stLoading);   // đang dở, được trả về
+    const p = checkCount(orders);
+    const kg = round2(orders.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
+    const id = escAttr(first.orderId), tid = escAttr(tripId || '');
+
+    let btn;
+    if (owner) {
+      btn = `<button class="btn btn-outline-secondary w-100" disabled>
+               <i class="bi bi-person-fill-lock"></i> Đã giao cho ${esc(owner.checkerName)}</button>`;
+    } else {
+      const label = resumed ? 'Nhận kiểm tiếp' : 'Kiểm Hàng';
+      btn = `<button class="btn ${resumed ? 'btn-info' : 'btn-warning'} w-100" ${canPick ? '' : 'disabled'}
+               onclick="claimOrderUI('${id}',this,'${tid}')">
+               <i class="bi bi-clipboard-check"></i> ${label}${tripId ? ' cả chuyến' : ''}</button>`;
+    }
+    const resumedNote = resumed
+      ? `<div class="alert alert-warning py-1 px-2 small mb-2"><i class="bi bi-hourglass-split"></i>
+           Đang kiểm dở — đã kiểm <b>${p.done}/${p.total}</b> dòng hàng</div>` : '';
+
+    const head = tripId
+      ? `<div><div class="text-muted small">CHUYẾN</div><div class="fw-bold fs-4">${esc(tripId)}</div></div>
+         <div class="text-end small"><strong>${orders.length} đơn · ${fmtKg(kg)} kg</strong><br>
+           <span class="status-badge ${getBadgeClass(first.status)}">${esc(first.status)}</span></div>`
+      : `<div><div class="text-muted small">STT</div>${sttBadge(first.vehicleType, first.dailyNo, 'lg')}</div>
+         <div class="text-end small"><strong>${esc(first.orderId)}</strong><br>
+           <span class="status-badge ${getBadgeClass(first.status)}">${esc(first.status)}</span></div>`;
+    const body = tripId
+      ? `<div class="small mb-1"><i class="bi bi-truck"></i> ${esc(first.truck || '—')} · ${esc(first.driver || '—')}</div>
+         <ol class="small mb-2 ps-3">${orders.map(o => `<li>${esc(o.customerName)} ${sttBadge(o.vehicleType, o.dailyNo)}</li>`).join('')}</ol>`
+      : `<div class="fw-bold">${esc(first.customerName)}</div>
+         <small class="text-muted d-block">${esc(first.deliveryAddress)}</small>
+         <small class="d-block text-muted mb-1">${esc(first.productSummary)}</small>`;
+    return `
+      <div class="col-12 col-md-6 col-xl-4">
+        <div class="card shadow-sm h-100">
+          <div class="card-body d-flex flex-column">
+            <div class="d-flex justify-content-between align-items-start mb-2">${head}</div>
+            ${body}
+            <small class="d-block mb-2">${esc(first.vehicleType)} · Giao: ${fmtDate(first.deliveryDate)}${tripId ? '' : ' · ' + fmtKg(kg) + ' kg'}</small>
+            ${resumedNote}
+            <div class="mt-auto">${btn}</div>
           </div>
         </div>
       </div>`;
@@ -1927,11 +2166,21 @@
       .catch(err => { done(); alert('Lỗi: ' + err.message); });
   }
 
+  /** Các đơn của tôi thuộc cùng đơn / chuyến */
+  function myTaskGroup(orderId, tripId) {
+    const tasks = (checkerBoard && checkerBoard.tasks) || [];
+    return tasks.filter(o => tripId ? o.tripId === tripId : o.orderId === orderId);
+  }
+
   function checkerAction(action, orderId, btn, tripId) {
-    if (action === 'finishLoading' &&
-        !confirm(tripId
+    if (action === 'finishLoading') {
+      const p = checkCount(myTaskGroup(orderId, tripId));
+      const warn = p.done < p.total
+        ? `\n\nLƯU Ý: còn ${p.total - p.done}/${p.total} dòng hàng CHƯA đánh dấu đã kiểm.` : '';
+      if (!confirm((tripId
           ? `Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho CẢ CHUYẾN ${tripId}?`
-          : `Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho đơn ${orderId}?`)) return;
+          : `Xác nhận đã tải hàng lên xe ĐẦY ĐỦ cho đơn ${orderId}?`) + warn)) return;
+    }
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang xử lý...';
     google.script.run
@@ -1941,6 +2190,115 @@
       })
       .withFailureHandler(err => { alert('Lỗi: ' + err.message); loadCheckerBoard(); })
       [action](orderId);
+  }
+
+  /** Nút "Kiểm Hàng" / "Nhận kiểm tiếp": nhận đơn (hoặc cả chuyến) và bắt đầu kiểm */
+  function claimOrderUI(orderId, btn, tripId) {
+    const what = tripId ? `CẢ CHUYẾN ${tripId}` : `đơn ${orderId}`;
+    if (!confirm(`Nhận kiểm hàng ${what}?\nTrạng thái sẽ chuyển sang "${appData.cfg.stLoading}".`)) return;
+    spinnerBtn(btn, 'Đang nhận...');
+    gsRun('claimOrder', orderId)
+      .then(res => {
+        if (!res.success) alert('Không nhận được: ' + res.error);
+        loadCheckerBoard();
+      })
+      .catch(err => { alert('Lỗi: ' + err.message); loadCheckerBoard(); });
+  }
+
+  /** Cập nhật dấu "đã kiểm" trong dữ liệu đang hiển thị (khỏi tải lại cả bảng) */
+  function applyLocalCheck(orderId, codes, checked) {
+    const o = checkerBoard.tasks.find(x => x.orderId === orderId);
+    if (!o) return;
+    const set = codes.map(c => String(c).trim());
+    myTaskGroup(orderId, o.tripId).forEach(t => {
+      if (t.status !== appData.cfg.stLoading) return;
+      t.items.forEach(i => {
+        if (!set.includes(String(i.code).trim())) return;
+        if (checked && !i.checkedBy) i.checkedBy = checkerBoard.me;
+        if (!checked) i.checkedBy = '';
+      });
+    });
+  }
+
+  /** Ô đánh dấu 1 dòng hàng đã kiểm (chuyến: dòng đã cộng dồn = mọi đơn trong chuyến) */
+  function toggleItemCheck(el) {
+    const orderId = el.dataset.oid, code = el.dataset.code, checked = el.checked;
+    el.disabled = true;
+    gsRun('setItemsChecked', orderId, [code], checked)
+      .then(res => {
+        if (!res.success) { alert('Không lưu được: ' + res.error); el.checked = !checked; el.disabled = false; return; }
+        applyLocalCheck(orderId, [code], checked);
+        renderCheckerBoard();
+      })
+      .catch(err => { alert('Lỗi: ' + err.message); el.checked = !checked; el.disabled = false; });
+  }
+
+  function markAllChecked(orderId, tripId, btn) {
+    const codes = [];
+    myTaskGroup(orderId, tripId).forEach(o => o.items.forEach(i => {
+      const c = String(i.code).trim();
+      if (!i.checkedBy && !codes.includes(c)) codes.push(c);
+    }));
+    if (!codes.length) return;
+    if (!confirm(`Đánh dấu đã kiểm TẤT CẢ ${codes.length} mặt hàng còn lại?`)) return;
+    const done = spinnerBtn(btn, 'Đang lưu...');
+    gsRun('setItemsChecked', orderId, codes, true)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không lưu được: ' + res.error); return; }
+        applyLocalCheck(orderId, codes, true);
+        renderCheckerBoard();
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  // ---------- Giao lại cho người kiểm khác ----------
+  let handoverState = null;   // {orderId, tripId, to: null | '' (trả về danh sách chờ) | email}
+
+  function openHandover(orderId, tripId) {
+    const b = checkerBoard;
+    const p = checkCount(myTaskGroup(orderId, tripId));
+    handoverState = { orderId, tripId, to: null };
+    document.getElementById('hoTitle').textContent = tripId ? 'chuyến ' + tripId : 'đơn ' + orderId;
+    document.getElementById('hoProgress').innerHTML =
+      `Đã kiểm <b>${p.done}/${p.total}</b> dòng hàng. Người nhận sẽ thấy các dòng đã đánh dấu và kiểm tiếp phần còn lại.`;
+    document.getElementById('hoNote').value = '';
+    document.getElementById('hoSaveBtn').disabled = true;
+
+    const rank = c => (c.off || c.holding ? 1 : 0);
+    const people = (b.checkers || []).slice().sort((x, y) => rank(x) - rank(y) || String(x.name).localeCompare(String(y.name), 'vi'));
+    const opt = (email, label, sub, disabled) => `
+      <button type="button" class="btn btn-outline-primary text-start" data-email="${escAttr(email)}"
+              ${disabled ? 'disabled' : ''} onclick="pickHandover(this)">
+        ${label}${sub ? `<br><small class="${disabled ? '' : 'text-muted'}">${sub}</small>` : ''}</button>`;
+    document.getElementById('hoOptions').innerHTML =
+      people.map(c => opt(c.email, `<i class="bi bi-person"></i> <b>${esc(c.name)}</b>`,
+        c.off ? 'Off' : c.holding ? 'Đang kiểm ' + esc(c.holding) : 'Rảnh', c.off || !!c.holding)).join('') +
+      opt('', '<i class="bi bi-inbox"></i> <b>Trả về danh sách chờ</b>', 'Ai rảnh cũng có thể nhận kiểm tiếp', false);
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('handoverModal')).show();
+  }
+
+  function pickHandover(btn) {
+    document.querySelectorAll('#hoOptions button').forEach(x => x.classList.toggle('active', x === btn));
+    handoverState.to = btn.dataset.email;
+    document.getElementById('hoSaveBtn').disabled = false;
+  }
+
+  function saveHandover() {
+    const s = handoverState;
+    if (!s || s.to == null) return;
+    const done = spinnerBtn(document.getElementById('hoSaveBtn'), 'Đang giao...');
+    gsRun('handoverOrder', s.orderId, s.to, document.getElementById('hoNote').value)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không giao lại được: ' + res.error); loadCheckerBoard(); return; }
+        bootstrap.Modal.getInstance(document.getElementById('handoverModal')).hide();
+        alert(res.to
+          ? `Đã giao lại cho ${res.to.name} (đã kiểm ${res.done}/${res.total} dòng). ${res.to.name} sẽ nhận email.`
+          : `Đã trả về danh sách chờ (đã kiểm ${res.done}/${res.total} dòng).`);
+        loadCheckerBoard();
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
   }
 
   function toggleMyAvailability() {
