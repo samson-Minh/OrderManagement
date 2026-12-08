@@ -2,7 +2,7 @@
   window.__appJsLoaded = true; // cho bộ canh giờ khởi động trong Index.html
 
   // Phải giống APP_VERSION trong Code.gs và <meta name="app-version"> trong Index.html
-  const APP_VERSION = '2026-12-07.5';
+  const APP_VERSION = '2026-12-08.5';
 
   // ================= BÁO LỖI LÊN MÀN HÌNH =================
   // Mọi lỗi JavaScript đều hiện thành dải đỏ trên cùng, không để app treo im lặng ở "Loading..."
@@ -40,7 +40,7 @@
     return ok;
   }
 
-  let appData = { customers: [], products: [], vehicles: [], statuses: [], orders: [], cfg: {}, currentUser: '' };
+  let appData = { customers: [], products: [], vehicles: [], statuses: [], orders: [], regions: [], prices: [], cfg: {}, currentUser: '' };
   let currentModalOrder = '';
   let checkerBoard = null;
 
@@ -55,6 +55,7 @@
     document.querySelectorAll('#sidebar-wrapper .list-group-item').forEach(el => {
       el.classList.toggle('active', el.dataset.view === viewId);
     });
+    if (viewId === 'placeOrder' && window.__appInitDone) reloadOrderFormData();
     if (viewId === 'dashboard' || viewId === 'updateStatus') loadOrders();
     if (viewId === 'checker') loadCheckerBoard();
     if (viewId === 'crew') loadCrew();
@@ -64,7 +65,7 @@
   // ================= TỰ LÀM MỚI DỮ LIỆU =================
   // Tải ngầm định kỳ cho các màn chỉ xem (Dashboard, Cập nhật trạng thái, Kiểm hàng).
   // KHÔNG làm mới khi: tab bị ẩn, đang mở hộp thoại (sửa đơn / chuyến / đổi trạng thái), đang gõ vào ô nhập.
-  const AUTO_REFRESH_MS = 30000;   // 30 giây; tăng lên nếu Apps Script báo vượt quota
+  const AUTO_REFRESH_MS = 15000;   // 30 giây; tăng lên nếu Apps Script báo vượt quota
   let autoRefreshBusy = false;
   let lastAutoRefresh = Date.now();
 
@@ -100,6 +101,169 @@
     if (!document.hidden && Date.now() - lastAutoRefresh > 10000) autoRefresh();
   });
 
+  // ================= ADMIN: BÁO ĐƠN MỚI CẦN IN PHIẾU =================
+  // Cứ PRINT_QUEUE_MS hỏi server 1 lần (getPrintQueue) xem có đơn "Chờ IN Phiếu Xuất Hàng" nào.
+  // Đơn MỚI (chưa thấy lần trước, không tạo từ chính trình duyệt này) -> thông báo góc dưới phải + tiếng "ting".
+  // Chuông "Chờ in" trên thanh trên cùng luôn hiện số đơn đang chờ in + danh sách để in nhanh.
+  // Lưu ý: web app Apps Script nằm trong iframe nên KHÔNG dùng được thông báo hệ thống của trình duyệt;
+  // tab bị ẩn thì Chrome chỉ cho chạy hẹn giờ ~1 lần/phút -> thông báo có thể trễ tới 1 phút.
+  const PRINT_QUEUE_MS = 10000;   // 10 giây (đơn vị là mili-giây: 10000 = 10 giây). Không nên dưới 10000
+  let printQueue = [];
+  let printQueueKnown = null;     // Set mã đơn đã thấy; null = chưa tải lần đầu (lần đầu không báo)
+  let printQueueBusy = 0;         // thời điểm bắt đầu lần tải đang chạy; 0 = không tải
+  let printQueueAt = null;        // lần tải thành công gần nhất (hiện trong chuông để biết còn chạy)
+  let printQueueErr = '';         // lỗi lần tải gần nhất (hiện trong chuông)
+  let alertAudio = null;
+
+  function startPrintQueueWatch() {
+    if (!appData.isAdmin) return;
+    pollPrintQueue();
+    setInterval(pollPrintQueue, PRINT_QUEUE_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollPrintQueue(); });
+    // Trình duyệt chỉ cho phát âm thanh sau khi người dùng đã bấm vào trang ít nhất 1 lần
+    document.addEventListener('pointerdown', unlockAlertSound, { once: true });
+  }
+
+  function unlockAlertSound() {
+    try {
+      alertAudio = alertAudio || new (window.AudioContext || window.webkitAudioContext)();
+      if (alertAudio.state === 'suspended') alertAudio.resume();
+    } catch (e) { /* trình duyệt không hỗ trợ -> chỉ không có tiếng */ }
+  }
+
+  function alertSoundOn() {
+    try { return localStorage.getItem('printAlertSound') !== 'off'; } catch (e) { return true; }
+  }
+
+  function toggleAlertSound() {
+    try { localStorage.setItem('printAlertSound', alertSoundOn() ? 'off' : 'on'); } catch (e) {}
+    unlockAlertSound();
+    renderPrintBell();
+    if (alertSoundOn()) playAlertSound();   // bật lại -> phát thử
+  }
+
+  /** Tiếng "ting-ting" tạo bằng Web Audio (không cần file âm thanh) */
+  function playAlertSound() {
+    if (!alertAudio || !alertSoundOn()) return;
+    try {
+      const t0 = alertAudio.currentTime;
+      [880, 1175].forEach((freq, k) => {
+        const t = t0 + k * 0.18;
+        const osc = alertAudio.createOscillator(), gain = alertAudio.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+        osc.connect(gain).connect(alertAudio.destination);
+        osc.start(t);
+        osc.stop(t + 0.45);
+      });
+    } catch (e) {}
+  }
+
+  function pollPrintQueue() {
+    if (!appData.isAdmin) return;
+    // Lần trước chưa xong: bỏ qua; nhưng kẹt quá 30 giây (mất mạng, server không trả lời) thì tải lại
+    if (printQueueBusy && Date.now() - printQueueBusy < 30000) return;
+    const started = printQueueBusy = Date.now();
+    gsRun('getPrintQueue')
+      .then(list => {
+        if (printQueueBusy === started) printQueueBusy = 0;
+        printQueue = list || [];
+        printQueueAt = new Date();
+        printQueueErr = '';
+        const ids = new Set(printQueue.map(o => o.orderId));
+        if (printQueueKnown) {
+          // Chỉ bỏ qua đơn tạo TỪ CHÍNH TRÌNH DUYỆT NÀY (đã thêm vào printQueueKnown lúc bấm Đặt Hàng).
+          // Cùng tài khoản Admin đặt đơn trên máy khác / điện thoại -> vẫn báo.
+          const fresh = printQueue.filter(o => !printQueueKnown.has(o.orderId));
+          if (fresh.length) { showNewOrderToasts(fresh); playAlertSound(); }
+        } else {
+          printQueueKnown = new Set();
+        }
+        ids.forEach(id => printQueueKnown.add(id));
+        // Đơn đã được in (bởi mình hoặc Admin khác) -> gỡ thông báo của đơn đó
+        document.querySelectorAll('#newOrderToasts .toast[data-oid]').forEach(el => {
+          if (!ids.has(el.dataset.oid)) el.remove();
+        });
+        renderPrintBell();
+      })
+      .catch(err => {
+        if (printQueueBusy === started) printQueueBusy = 0;
+        printQueueErr = (err && err.message) || String(err);
+        console.warn('[PrintQueue] lỗi tải đơn chờ in:', printQueueErr);
+        renderPrintBell();
+      });
+  }
+
+  function printQueueQty(o) {
+    const q = Number(o.totalQty) || 0, g = Number(o.gifts) || 0;
+    return q ? ` · ${fmtKg(q + g)} bao${g ? ` (gồm ${fmtKg(g)} tặng)` : ''}` : '';
+  }
+
+  function showNewOrderToasts(list) {
+    const box = document.getElementById('newOrderToasts');
+    if (!box) return;
+    if (list.length > 3) {
+      // Nhiều đơn cùng lúc: 1 thông báo tổng, xem chi tiết ở chuông "Chờ in"
+      box.insertAdjacentHTML('beforeend', `
+        <div class="toast show border-danger" role="alert">
+          <div class="toast-header bg-danger text-white">
+            <i class="bi bi-bell-fill me-2"></i><strong class="me-auto">${list.length} đơn mới cần in phiếu</strong>
+            <button type="button" class="btn-close btn-close-white ms-2" onclick="this.closest('.toast').remove()"></button>
+          </div>
+          <div class="toast-body">${list.map(o => esc(o.customerName)).join(', ')}
+            <div class="small text-muted mt-1">Bấm nút <b>Chờ in</b> trên cùng để in từng đơn.</div></div>
+        </div>`);
+      return;
+    }
+    list.forEach(o => box.insertAdjacentHTML('beforeend', `
+      <div class="toast show border-danger" role="alert" data-oid="${escAttr(o.orderId)}">
+        <div class="toast-header bg-danger text-white">
+          <i class="bi bi-bell-fill me-2"></i><strong class="me-auto">Đơn mới cần in phiếu</strong>
+          <small>${fmtDateTime(o.createdDate)}</small>
+          <button type="button" class="btn-close btn-close-white ms-2" onclick="this.closest('.toast').remove()"></button>
+        </div>
+        <div class="toast-body">
+          <div class="d-flex align-items-center gap-2 mb-1">${sttBadge(o.vehicleType, o.dailyNo)} <b>${esc(o.customerName)}</b></div>
+          <div class="small text-muted mb-2">${esc(o.orderId)}${printQueueQty(o)}${o.createdBy ? ' · tạo bởi ' + esc(o.createdBy) : ''}</div>
+          <button class="btn btn-primary btn-sm w-100" onclick="printSlip('${escAttr(o.orderId)}', this, true)">
+            <i class="bi bi-printer"></i> In phiếu</button>
+        </div>
+      </div>`));
+  }
+
+  function renderPrintBell() {
+    const cnt = document.getElementById('printBellCount');
+    const menu = document.getElementById('printBellMenu');
+    if (!cnt || !menu) return;                    // Index cũ chưa có chuông
+    const n = printQueue.length;
+    cnt.textContent = n;
+    cnt.className = 'badge ms-1 ' + (n ? 'bg-danger' : 'bg-secondary');
+    const rows = n
+      ? printQueue.map(o => `
+          <li class="px-3 py-2 border-bottom d-flex align-items-center gap-2">
+            ${sttBadge(o.vehicleType, o.dailyNo)}
+            <div class="flex-grow-1" style="min-width:0">
+              <div class="fw-semibold text-truncate">${esc(o.customerName)}</div>
+              <small class="text-muted">${esc(o.orderId)} · ${fmtDateTime(o.createdDate)}${printQueueQty(o)}</small>
+            </div>
+            <button class="btn btn-sm btn-primary text-nowrap" onclick="printSlip('${escAttr(o.orderId)}', this, true)">
+              <i class="bi bi-printer"></i> In</button>
+          </li>`).join('')
+      : '<li class="dropdown-item-text text-muted">Không có đơn nào chờ in.</li>';
+    // Dòng trạng thái: biết chuông còn tự cập nhật hay đang lỗi
+    const status = printQueueErr
+      ? `<li class="dropdown-item-text small text-danger"><i class="bi bi-exclamation-triangle"></i> Lỗi tải: ${esc(printQueueErr)}</li>`
+      : `<li class="dropdown-item-text small text-muted">Tự cập nhật mỗi ${PRINT_QUEUE_MS / 1000} giây` +
+        (printQueueAt ? ` · lần cuối ${printQueueAt.toLocaleTimeString('vi-VN')}` : '') + '</li>';
+    menu.innerHTML = rows + status + `
+      <li><button class="dropdown-item small" type="button" onclick="toggleAlertSound()">
+        <i class="bi ${alertSoundOn() ? 'bi-volume-up' : 'bi-volume-mute'}"></i>
+        ${alertSoundOn() ? 'Âm thanh báo: đang BẬT (bấm để tắt)' : 'Âm thanh báo: đang TẮT (bấm để bật)'}</button></li>`;
+  }
+
   // ================= KHỞI TẠO =================
   window.onload = function() {
     const t0 = Date.now();
@@ -118,6 +282,7 @@
       updateVehicleHint();
       setDefaultDeliveryDate();
       showView(window.INITIAL_VIEW || 'dashboard');
+      startPrintQueueWatch();
     }).withFailureHandler(err => {
       window.__appInitDone = true;
       console.error('[OrderSys] getInitialData LỖI', err);
@@ -196,8 +361,14 @@
 
   function pickCustomer() {
     openPicker(`Tìm khách hàng (${acCustomers.length})...`, acCustomers, o => {
-      document.getElementById('customerSearch').value = o.label;
+      const input = document.getElementById('customerSearch');
+      input.value = o.label;
+      // Ô chỉ hiện tên -> nhớ mã khách đã chọn (2 khách trùng tên vẫn lấy đúng địa chỉ). Chữ tự gõ: không có mã
+      input.dataset.code = o.cust ? String(o.cust.code) : '';
       populateCustomerDetails();
+      regionEditing = false;
+      renderRegionBox();
+      recalcOrderPrice();
     });
   }
 
@@ -205,15 +376,263 @@
     openPicker(`Tìm sản phẩm (${acProducts.length})...`, acProducts, o => {
       input.value = o.label;
       showProductInfo(input);
+      recalcOrderPrice();
     });
   }
 
-  function populateDropdowns() {
+  // ================= KHU VỰC + TÍNH GIÁ (form Đặt Hàng) =================
+  // Khu vực lưu ở sheet Customers cột H. Chỉ Admin được chọn / đổi khu vực (server kiểm tra lại quyền).
+  // Giá: tra sheet BangGia theo khu vực + mã SP, bậc giá chọn theo TỔNG số bao của cả đơn.
+  // Chỉ hiển thị để tham khảo, không lưu vào đơn và không in trên phiếu xuất kho.
+  let regionEditing = false;   // Admin bấm "Đổi khu vực"
+
+  function regionOf(code) {
+    const k = String(code || '').trim().toUpperCase();
+    return k ? (appData.regions || []).find(r => r.code === k) || null : null;
+  }
+
+  function setRegionEditing(on) {
+    regionEditing = !!on;
+    renderRegionBox();
+  }
+
+  function renderRegionBox() {
+    const box = document.getElementById('regionBox');
+    if (!box) return;                        // Index cũ chưa có ô khu vực
+    const typed = document.getElementById('customerSearch').value.trim();
+    if (!typed) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    const cust = selectedCustomer();
+    if (!cust) {
+      box.innerHTML = `<div class="alert alert-secondary py-2 mb-0 small"><i class="bi bi-info-circle"></i>
+        Khách không có trong danh sách khách hàng — không xác định được khu vực, không tính được giá.</div>`;
+      return;
+    }
+    const region = regionOf(cust.region);
+    if (region && !regionEditing) {
+      box.innerHTML = `
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <span class="fw-semibold">Khu Vực:</span>
+          <span class="badge bg-primary fs-6">${esc(region.code)} · ${esc(region.name)}</span>
+          <small class="text-muted">Mốc số lượng: ${esc(region.tiers || '—')}</small>
+          ${appData.isAdmin ? `<button type="button" class="btn btn-sm btn-link p-0" onclick="setRegionEditing(true)">
+            <i class="bi bi-pencil"></i> Đổi khu vực</button>` : ''}
+        </div>`;
+      return;
+    }
+
+    const why = cust.region && !region
+      ? `Khu vực "${esc(cust.region)}" của khách không có trong sheet KhuVuc.`
+      : 'Khách hàng chưa có Khu Vực.';
+    if (!appData.isAdmin) {
+      box.innerHTML = `<div class="alert alert-warning py-2 mb-0"><i class="bi bi-exclamation-triangle"></i>
+        ${why} <b>Cần Admin chọn khu vực</b> cho khách này thì mới tính được giá.</div>`;
+      return;
+    }
+    const regions = appData.regions || [];
+    if (!regions.length) {
+      box.innerHTML = `<div class="alert alert-danger py-2 mb-0">Chưa có dữ liệu khu vực (sheet KhuVuc trống).</div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div class="alert alert-warning py-2 mb-0">
+        <div class="mb-2"><i class="bi bi-geo-alt"></i>
+          ${regionEditing && region ? 'Đổi khu vực cho khách này:' : why + ' Chọn khu vực rồi bấm Lưu (chỉ Admin).'}</div>
+        <div class="input-group">
+          <select class="form-select" id="regionSelect">
+            <option value="">— Chọn khu vực —</option>
+            ${regions.map(r => `<option value="${escAttr(r.code)}" ${region && r.code === region.code ? 'selected' : ''}>
+              ${esc(r.code)} · ${esc(r.name)}${r.tiers ? ' (' + esc(r.tiers) + ')' : ''}</option>`).join('')}
+          </select>
+          <button type="button" class="btn btn-primary" onclick="saveCustomerRegion(this)">
+            <i class="bi bi-save"></i> Lưu khu vực</button>
+          ${regionEditing ? `<button type="button" class="btn btn-secondary" onclick="setRegionEditing(false)">Hủy</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  /** ADMIN: lưu khu vực cho khách đang chọn (sheet Customers cột H) */
+  function saveCustomerRegion(btn) {
+    const cust = selectedCustomer();
+    const kv = document.getElementById('regionSelect').value;
+    if (!cust) return;
+    if (!kv) { alert('Vui lòng chọn khu vực.'); return; }
+    const region = regionOf(kv);
+    if (!confirm(`Lưu khu vực "${kv}${region ? ' · ' + region.name : ''}" cho khách "${cust.name}"?\n` +
+        'Các đơn sau của khách này sẽ tính giá theo khu vực này.')) return;
+    const done = spinnerBtn(btn);
+    gsRun('setCustomerRegion', String(cust.code), kv)
+      .then(res => {
+        done();
+        if (!res.success) { alert('Không lưu được khu vực: ' + res.error); return; }
+        cust.region = res.region;            // cust là phần tử trong appData.customers
+        regionEditing = false;
+        renderRegionBox();
+        recalcOrderPrice();
+      })
+      .catch(err => { done(); alert('Lỗi: ' + err.message); });
+  }
+
+  function fmtMoney(v) {
+    return Math.round(Number(v) || 0).toLocaleString('vi-VN') + ' đ';
+  }
+
+  /** Dòng giá khớp: khu vực + mã SP + SL_TU <= tổng số bao <= SL_DEN */
+  function findPrice(kv, sp, totalQty) {
+    const K = String(kv).toUpperCase(), S = String(sp).trim().toUpperCase();
+    return (appData.prices || []).find(p => p.kv === K && p.sp === S && p.from <= totalQty && totalQty <= p.to) || null;
+  }
+
+  function tierText(p) {
+    return p.to >= 999999 ? `từ ${p.from} bao trở lên` : `${p.from}–${p.to} bao`;
+  }
+
+  /**
+   * Tính giá cho danh sách hàng [{code, name, qty}] theo khu vực (dùng chung cho form Đặt Hàng và màn xem đơn).
+   * Bậc giá chọn theo TỔNG số bao của các dòng. Trả về lines[k] tương ứng items[k].
+   */
+  function calcPrices(region, items) {
+    const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    const r = { totalQty, total: 0, gifts: 0, tiers: [], missing: [], lines: [] };
+    items.forEach(i => {
+      const qty = Number(i.qty) || 0;
+      const pr = region && qty ? findPrice(region.code, i.code, totalQty) : null;
+      const line = { pr, qty, amount: 0, gift: 0 };
+      if (pr) {
+        line.amount = qty * pr.price;
+        line.gift = pr.buyX > 0 ? Math.floor(qty / pr.buyX) * pr.freeY : 0;
+        r.total += line.amount;
+        r.gifts += line.gift;
+        if (!r.tiers.includes(tierText(pr))) r.tiers.push(tierText(pr));
+      } else if (region && qty) {
+        r.missing.push(i.name || i.code);
+      }
+      r.lines.push(line);
+    });
+    return r;
+  }
+
+  /** Khung tổng giá: khu vực, tổng số bao, bậc giá, bao tặng, tổng tiền */
+  function priceSummaryHtml(region, c, totalLabel, note) {
+    return `
+      <div class="card border-primary">
+        <div class="card-body py-2">
+          <div class="d-flex justify-content-between"><span>Khu vực</span><b>${esc(region.code)}${region.name ? ' · ' + esc(region.name) : ''}</b></div>
+          <div class="d-flex justify-content-between"><span>Tổng số bao của đơn</span><b>${c.totalQty}</b></div>
+          ${c.tiers ? `<div class="d-flex justify-content-between"><span>Bậc giá áp dụng</span><b class="text-end">${esc(c.tiers.join(' / ') || '—')}</b></div>` : ''}
+          ${c.gifts ? `<div class="d-flex justify-content-between text-success"><span><i class="bi bi-gift"></i> Bao tặng</span><b>${c.gifts} bao</b></div>` : ''}
+          <div class="d-flex justify-content-between border-top mt-1 pt-1 fs-5"><span>${esc(totalLabel)}</span><b class="text-primary">${fmtMoney(c.total)}</b></div>
+          ${c.missing.length ? `<div class="small text-danger">Chưa có giá (không tính vào tổng): ${esc(c.missing.join(', '))}</div>` : ''}
+          <div class="small text-muted">${esc(note)}</div>
+        </div>
+      </div>`;
+  }
+
+  /** Tính lại giá từng dòng + tổng. Gọi khi đổi khách / khu vực / sản phẩm / số lượng / xóa dòng */
+  function recalcOrderPrice() {
+    const sum = document.getElementById('priceSummary');
+    const rows = Array.from(document.querySelectorAll('#itemsTableBody tr')).map(tr => {
+      const val = tr.querySelector('.item-product').value;
+      const p = appData.products.find(p => `${p.code} - ${p.name}` === val) || null;
+      // Dòng chưa chọn sản phẩm: qty = 0 -> không tính vào tổng số bao
+      return { tr, p, code: p ? p.code : '', name: p ? p.name : '',
+               qty: p ? Number(tr.querySelector('.item-qty').value) || 0 : 0 };
+    });
+    const cust = selectedCustomer();
+    const region = cust ? regionOf(cust.region) : null;
+    const c = calcPrices(region, rows);
+
+    rows.forEach((row, k) => {
+      const box = row.tr.querySelector('.item-price');
+      if (!box) return;
+      const l = c.lines[k];
+      if (!region || !row.p || !row.qty) { box.innerHTML = ''; return; }
+      if (!l.pr) {
+        box.innerHTML = '<span class="text-danger"><i class="bi bi-exclamation-circle"></i> Chưa có giá cho khu vực này</span>';
+        return;
+      }
+      box.innerHTML = `${fmtMoney(l.pr.price)}/bao × ${l.qty} = <b>${fmtMoney(l.amount)}</b>` +
+        (l.pr.buyX > 0 ? `<br><span class="text-success"><i class="bi bi-gift"></i> ${esc(l.pr.policy)}` +
+          `${l.gift ? ` → tặng <b>${l.gift}</b> bao` : ''}</span>` : '');
+    });
+
+    if (!sum) return;
+    if (!region || !c.totalQty) { sum.innerHTML = ''; return; }
+    sum.innerHTML = priceSummaryHtml(region, c, 'Tạm tính', 'Giá tham khảo theo bảng giá, không in trên phiếu xuất kho.');
+  }
+
+  /**
+   * Khu vực của 1 đơn đã tạo: đơn chỉ lưu TÊN khách -> tìm khách cùng tên trong danh sách khách hàng.
+   * Trả về {region, reason} — reason là lý do không tính được giá.
+   */
+  function orderRegionInfo(order) {
+    const name = String(order.customerName || '').trim();
+    const list = appData.customers.filter(c => String(c.name == null ? '' : c.name).trim() === name);
+    if (!list.length) return { region: null, reason: 'Khách không có trong danh sách khách hàng — không tính được giá.' };
+    const codes = [...new Set(list.map(c => String(c.region || '').toUpperCase()))];
+    if (codes.length > 1) {
+      return { region: null, reason: `Có ${list.length} khách trùng tên "${name}" ở các khu vực khác nhau — không xác định được giá.` };
+    }
+    const region = regionOf(codes[0]);
+    if (!region) {
+      return { region: null, reason: codes[0]
+        ? `Khu vực "${codes[0]}" của khách không có trong sheet KhuVuc — không tính được giá.`
+        : 'Khách hàng chưa có Khu Vực — cần Admin chọn khu vực (ở màn Đặt Hàng) để tính giá.' };
+    }
+    return { region, reason: '' };
+  }
+
+  /** Chữ hiển thị của 1 khách hàng trong ô chọn: chỉ tên khách (không hiện mã) */
+  function customerLabel(c) {
+    return String(c.name == null ? '' : c.name);
+  }
+
+  /** Khách hàng đang chọn trong ô #customerSearch (null nếu là chữ tự gõ) */
+  function selectedCustomer() {
+    const input = document.getElementById('customerSearch');
+    const code = input.dataset.code || '';
+    if (!code) return null;
+    return appData.customers.find(c => String(c.code) === code && customerLabel(c) === input.value) || null;
+  }
+
+  function buildCustomerOptions() {
     acCustomers = appData.customers.map(c => {
-      const label = `${c.code} - ${c.name}`;
-      return { label, sub: [c.phone, c.address].filter(Boolean).join(' · '),
+      const label = customerLabel(c);
+      // Chỉ tìm theo tên + số điện thoại (không tìm theo mã khách)
+      return { label, cust: c, sub: [c.phone, c.address].filter(Boolean).join(' · '),
                key: normVN(`${label} ${c.phone || ''}`) };
     });
+  }
+
+  /**
+   * Mỗi lần mở màn Đặt Hàng: tải lại khách hàng + khu vực + bảng giá từ sheet (chạy ngầm),
+   * để Admin sửa sheet Customers / KhuVuc / BangGia xong không cần F5 web app.
+   * Lỗi mạng -> giữ dữ liệu cũ, chỉ ghi console.
+   */
+  let orderFormLoading = false;
+  function reloadOrderFormData() {
+    if (orderFormLoading) return;
+    orderFormLoading = true;
+    gsRun('getOrderFormData')
+      .then(d => {
+        orderFormLoading = false;
+        if (!d) return;
+        appData.customers = d.customers || [];
+        appData.regions = d.regions || [];
+        appData.prices = d.prices || [];
+        buildCustomerOptions();
+        renderRegionBox();
+        recalcOrderPrice();
+        console.log(`[OrderSys] Đã tải lại ${appData.customers.length} khách, ${appData.regions.length} khu vực, ${appData.prices.length} dòng giá`);
+      })
+      .catch(err => {
+        orderFormLoading = false;
+        console.warn('[OrderSys] Không tải lại được bảng giá, dùng dữ liệu cũ:', err && err.message);
+      });
+  }
+
+  function populateDropdowns() {
+    buildCustomerOptions();
     acProducts = appData.products.map(p => {
       const label = `${p.code} - ${p.name}`;
       return { label, sub: [p.desc, p.unit].filter(Boolean).join(' · '),
@@ -272,8 +691,7 @@
   }
 
   function populateCustomerDetails() {
-    const val = document.getElementById('customerSearch').value;
-    const match = appData.customers.find(c => `${c.code} - ${c.name}` === val);
+    const match = selectedCustomer();
     if (match) document.getElementById('deliveryAddress').value = match.address || '';
   }
 
@@ -285,14 +703,15 @@
         <input type="text" class="form-control item-product picker-field" readonly
                placeholder="Chạm để chọn sản phẩm..." onclick="pickProduct(this)">
         <div class="item-info small text-muted mt-1"></div>
+        <div class="item-price small mt-1"></div>
       </td>
       <td>
         <input type="number" class="form-control item-qty text-center px-1" min="1" max="9999" required
-               oninput="if (this.value.length > 4) this.value = this.value.slice(0, 4)">
+               oninput="if (this.value.length > 4) this.value = this.value.slice(0, 4); recalcOrderPrice()">
       </td>
       <td class="text-center">
         <button type="button" class="btn btn-sm btn-danger" title="Remove"
-                onclick="this.closest('tr').remove()"><i class="bi bi-trash"></i></button>
+                onclick="this.closest('tr').remove(); recalcOrderPrice()"><i class="bi bi-trash"></i></button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -313,6 +732,7 @@
 
   function resetOrderForm() {
     document.getElementById('orderForm').reset();
+    document.getElementById('customerSearch').dataset.code = '';   // reset() không xóa mã khách đã nhớ
     document.getElementById('vehicleType').value = '';      // đơn mới: chọn lại loại xe
     const opts = document.getElementById('vehicleOptions');
     if (opts) opts.classList.remove('vehicle-missing');
@@ -320,6 +740,9 @@
     addProductRow();
     updateVehicleHint();
     setDefaultDeliveryDate();
+    regionEditing = false;
+    renderRegionBox();
+    recalcOrderPrice();
   }
 
   /** Thiết bị cảm ứng (điện thoại / máy tính bảng): màn hình chạm, không có chuột */
@@ -348,7 +771,10 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Đang gửi...';
 
-    const customerInput = document.getElementById('customerSearch').value.split(' - ');
+    // Khách chọn từ danh sách -> lấy đúng tên; chữ tự gõ ("Dùng đúng chữ đã gõ") -> giữ nguyên
+    const pickedCustomer = selectedCustomer();
+    const customerName = pickedCustomer ? String(pickedCustomer.name)
+                                        : document.getElementById('customerSearch').value.trim();
     const items = Array.from(rows).map(tr => {
       const prodStr = tr.querySelector('.item-product').value.split(' - ');
       return {
@@ -359,7 +785,8 @@
     });
 
     const orderData = {
-      customerName: customerInput[1] || customerInput[0],
+      customerName: customerName,
+      customerCode: pickedCustomer ? String(pickedCustomer.code) : '',   // server dùng để lấy khu vực + tính giá
       deliveryAddress: document.getElementById('deliveryAddress').value,
       deliveryDate: document.getElementById('deliveryDate').value,
       vehicleType: document.getElementById('vehicleType').value,
@@ -374,16 +801,24 @@
 
         resetOrderForm();
         showView('dashboard');
+        // Đơn do chính mình tạo: không hiện thông báo "đơn mới", chỉ cập nhật số trên chuông
+        if (printQueueKnown && res.orderId) printQueueKnown.add(String(res.orderId));
+        pollPrintQueue();
+        // Giá do server tính và đã lưu vào sheet
+        const priceMsg = res.total !== '' && res.total != null
+          ? `\nTổng tiền đã lưu: ${fmtMoney(res.total)}` + (res.missingPrice ? ` (${res.missingPrice} dòng chưa có giá)` : '')
+          : '\nChưa lưu được giá (khách chưa có khu vực / chưa có bảng giá).';
+        const head = `Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.` + priceMsg;
         if (res.needPrint && isMobile()) {
           // Điện thoại: không hỏi in, phiếu sẽ được in sau bằng nút "In Phiếu" ở danh sách đơn
-          alert(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.\nĐơn đang chờ in phiếu xuất hàng.`);
+          alert(`${head}\nĐơn đang chờ in phiếu xuất hàng.`);
         } else if (res.needPrint) {
           // Máy tính: hỏi in ngay; nếu không, có thể bấm "In Phiếu" ở danh sách đơn sau
-          if (confirm(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.\nIn phiếu xuất hàng ngay?`)) {
+          if (confirm(`${head}\nIn phiếu xuất hàng ngay?`)) {
             printSlip(res.orderId, null, true);
           }
         } else {
-          alert(`Đã tạo đơn ${res.orderId} - STT ${sttText(res.vehicleType, res.dailyNo)}.`);
+          alert(head);
         }
       })
       .withFailureHandler(err => { resetBtn(); alert('Lỗi: ' + err.message); })
@@ -406,19 +841,54 @@
     return Number(v || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 });
   }
 
+  /** Bao tặng của 1 dòng hàng (Order_Items cột I, server tính lúc tạo / sửa đơn); trống = 0 */
+  function giftOf(i) { return Number(i.gift) || 0; }
+
+  /** Kg THỰC XUẤT của 1 dòng = (SL + bao tặng) × kg/ĐVT. Chưa khai báo kg -> null */
+  function shipKg(i) {
+    if (i.kg == null) return null;
+    return Math.round((Number(i.kg) + giftOf(i) * (Number(i.kgPerUnit) || 0)) * 100) / 100;
+  }
+
+  /** Tổng kg thực xuất của 1 đơn (đã gồm hàng tặng) */
+  function orderShipKg(o) {
+    return round2((o.items || []).reduce((s, i) => s + (shipKg(i) || 0), 0));
+  }
+
+  /**
+   * Số lượng cho người kiểm hàng / bốc xếp: SỐ PHẢI XUẤT = bán + tặng.
+   * Có hàng tặng -> thêm dòng nhỏ "(20 + 2 tặng)" để biết bao nhiêu bao là hàng tặng.
+   */
+  function shipQtyHtml(qty, gift, unit) {
+    const q = Number(qty) || 0, g = Number(gift) || 0;
+    return `${fmtKg(q + g)} ${esc(unit || '')}` +
+      (g ? `<small class="d-block fw-normal text-success text-end">(${fmtKg(q)} + ${fmtKg(g)} tặng)</small>` : '');
+  }
+
+  /**
+   * Ô SL trên phiếu in: SỐ XUẤT KHO = bán + tặng; có hàng tặng thì thêm dòng nhỏ "(20 + 2 tặng)".
+   * Dùng style inline (không dùng class Bootstrap) để chắc chắn in đúng.
+   */
+  function slipQtyHtml(qty, gift) {
+    const q = Number(qty) || 0, g = Number(gift) || 0;
+    return `<b>${fmtKg(q + g)}</b>` +
+      (g ? `<div style="font-size:10px;font-weight:normal;white-space:nowrap">(${fmtKg(q)} + ${fmtKg(g)} tặng)</div>` : '');
+  }
+
   /** Chỉnh hàm này để khớp mẫu phiếu của công ty */
   function buildSlipHtml(d) {
     const total = d.items.reduce((s, i) => s + Number(i.qty || 0), 0);
-    // Kg từng dòng = SL x Kg/ĐVT (server đã tính sẵn ở it.kg). Dòng chưa khai báo kg -> "—"
-    const totalKg = d.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const totalGift = d.items.reduce((s, i) => s + giftOf(i), 0);
+    // SL và kg đều gồm hàng tặng (hàng tặng cũng xuất kho, lên xe). Dòng chưa khai báo kg -> "—"
+    const totalKg = d.items.reduce((s, i) => s + (shipKg(i) || 0), 0);
     const missingKg = d.items.some(i => i.kg == null);
     const rows = d.items.map((it, i) => `
       <tr>
         <td style="text-align:center">${i + 1}</td>
         <td>${esc(it.name)}</td>
         <td style="text-align:center">${esc(it.unit)}</td>
-        <td style="text-align:right"><b>${esc(it.qty)}</b></td>
-        <td style="text-align:right">${it.kg != null ? fmtKg(it.kg) : '—'}</td>
+        <td style="text-align:right">${slipQtyHtml(it.qty, giftOf(it))}</td>
+        <td style="text-align:right">${it.kg != null ? fmtKg(shipKg(it)) : '—'}</td>
       </tr>`).join('');
     const crewRows = (d.crewUp || d.crewDown) ? `
           <tr><td>Bốc xếp lên:</td><td>${esc(d.crewUp || '—')}</td></tr>
@@ -450,14 +920,16 @@
           <tr><td>Ghi chú:</td><td>${esc(d.remarks)}</td></tr>
         </table>
         <table class="slip-items">
-          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th><th style="width:55px">SL</th><th style="width:75px">Số kg</th></tr></thead>
+          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th>
+            <th style="width:${totalGift ? 80 : 55}px">SL</th><th style="width:75px">Số kg</th></tr></thead>
           <tbody>${rows}</tbody>
           <tfoot><tr>
             <td colspan="3" style="text-align:right"><b>Tổng cộng</b></td>
-            <td style="text-align:right"><b>${total}</b></td>
+            <td style="text-align:right">${slipQtyHtml(total, totalGift)}</td>
             <td style="text-align:right"><b>${fmtKg(totalKg)}</b></td>
           </tr></tfoot>
         </table>
+        ${totalGift ? '<div class="slip-note">SL và số kg đã gồm hàng tặng.</div>' : ''}
         ${missingKg ? '<div class="slip-note">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</div>' : ''}
         <div class="slip-sign">
           <div><b>Người lập phiếu</b><small>(Ký, ghi rõ họ tên)</small></div>
@@ -489,6 +961,7 @@
         if (btn) btn.disabled = false;
         if (!res.success) { alert('Không in được: ' + res.error); return; }
         printOrderSlip(res.printData);
+        pollPrintQueue();   // Admin: cập nhật chuông "Chờ in" + gỡ thông báo của đơn vừa in
         if (res.firstPrint) {
           const who = res.checker
             ? `Đã giao cho người kiểm hàng: ${res.checker.name} (${res.checker.email}).`
@@ -846,21 +1319,54 @@
     document.getElementById('modStatusBadge').innerHTML =
       `<span class="status-badge ${getBadgeClass(order.status)}">${esc(order.status)}</span>`;
     document.getElementById('modDate').innerText = fmtDate(order.deliveryDate);
-    document.getElementById('modItemsBody').innerHTML = order.items.map(i => `
+    // Giá: ưu tiên giá ĐÃ LƯU trên sheet (lúc tạo đơn / lưu sửa đơn).
+    // Đơn cũ chưa lưu giá -> tạm tính theo khu vực hiện tại của khách + bảng giá hiện tại.
+    const saved = order.priceTotal != null;
+    let ri, pc, priceNote;
+    if (saved) {
+      ri = { region: regionOf(order.region) || { code: order.region || '—', name: '' }, reason: '' };
+      pc = {
+        totalQty: order.totalItems, total: order.priceTotal, gifts: order.giftTotal || 0, tiers: null,
+        missing: order.items.filter(i => i.unitPrice == null).map(i => i.name || i.code),
+        lines: order.items.map(i => ({ pr: i.unitPrice != null ? { price: i.unitPrice } : null,
+                                       amount: i.amount || 0, gift: i.gift || 0 }))
+      };
+      priceNote = 'Giá đã lưu lúc đặt / sửa đơn (sheet Orders cột S–W, Order_Items cột G–I). Không in trên phiếu xuất kho.';
+    } else {
+      ri = orderRegionInfo(order);
+      pc = calcPrices(ri.region, order.items);
+      priceNote = 'Đơn CHƯA lưu giá (tạo trước khi có tính năng lưu giá) — đang tạm tính theo bảng giá hiện tại. ' +
+        'Bấm "Sửa đơn" rồi "Lưu đơn" để lưu giá vào sheet.';
+    }
+    document.getElementById('modItemsBody').innerHTML = order.items.map((i, k) => {
+      const l = pc.lines[k];
+      return `
       <tr>
         <td>${esc(i.name)}<br><small class="text-muted">${esc(i.code)}</small></td>
         <td class="text-center">${esc(i.unit)}</td>
         <td class="text-end fw-bold">${esc(i.qty)}</td>
         <td class="text-end">${i.kg != null ? fmtKg(i.kg) : '—'}</td>
-      </tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted">Chưa có sản phẩm</td></tr>';
+        <td class="text-end text-nowrap">${l.pr ? fmtMoney(l.pr.price) : '—'}</td>
+        <td class="text-end text-nowrap">${l.pr ? `<b>${fmtMoney(l.amount)}</b>` +
+          (l.gift ? `<br><small class="text-success"><i class="bi bi-gift"></i> tặng ${l.gift} bao</small>` : '') : '—'}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="text-center text-muted">Chưa có sản phẩm</td></tr>';
     document.getElementById('modItemsFoot').innerHTML = `
       <tr>
         <td colspan="2" class="text-end fw-bold">Tổng cộng</td>
         <td class="text-end fw-bold">${esc(order.totalItems)}</td>
         <td class="text-end fw-bold text-nowrap">${fmtKg(order.totalKg)} kg</td>
+        <td></td>
+        <td class="text-end fw-bold text-nowrap">${ri.region ? fmtMoney(pc.total) : '—'}</td>
       </tr>` + (order.missingKg
-        ? '<tr><td colspan="4" class="small fst-italic text-muted">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</td></tr>'
+        ? '<tr><td colspan="6" class="small fst-italic text-muted">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</td></tr>'
         : '');
+    const priceBox = document.getElementById('modPriceBox');
+    if (priceBox) {
+      priceBox.innerHTML = ri.region
+        ? priceSummaryHtml(ri.region, pc, saved ? 'Thành tiền (đã lưu)' : 'Tạm tính (chưa lưu)', priceNote)
+        : `<div class="alert alert-warning py-2 mb-0 small"><i class="bi bi-exclamation-triangle"></i> ${esc(ri.reason)}</div>`;
+    }
     document.getElementById('modEditOrderBtn').style.display = isOpenOrder(order) ? '' : 'none';
   }
 
@@ -1281,7 +1787,7 @@
       const key = String(i.code).trim() + '|' + (i.unit || '');
       let a = map.get(key);
       if (!a) {
-        a = { code: i.code, name: i.name, unit: i.unit || '', qty: 0, kg: 0, hasKg: false, missingKg: false, parts: [],
+        a = { code: i.code, name: i.name, unit: i.unit || '', qty: 0, gift: 0, giftKg: 0, kg: 0, hasKg: false, missingKg: false, parts: [],
               lines: 0, checkedLines: 0, checkedBy: [] };   // dấu "đã kiểm" (màn Kiểm Hàng)
         map.set(key, a);
       }
@@ -1292,9 +1798,10 @@
         a.checkedLines++;
         if (!a.checkedBy.includes(i.checkedBy)) a.checkedBy.push(i.checkedBy);
       }
-      if (i.kg != null) { a.kg += Number(i.kg); a.hasKg = true; } else a.missingKg = true;
+      a.gift += giftOf(i);
+      if (i.kg != null) { a.kg += Number(i.kg); a.giftKg += shipKg(i) - Number(i.kg); a.hasKg = true; } else a.missingKg = true;
       const p = a.parts.find(x => x.stop === k + 1);
-      if (p) p.qty += q; else a.parts.push({ stop: k + 1, qty: q });
+      if (p) { p.qty += q; p.gift += giftOf(i); } else a.parts.push({ stop: k + 1, qty: q, gift: giftOf(i) });
     }));
     return Array.from(map.values()).sort((x, y) => String(x.name).localeCompare(String(y.name), 'vi'));
   }
@@ -1322,9 +1829,11 @@
     const t = d.trip;
     const items = aggregateTripItems(d.orders);
     const totalQty = items.reduce((s, a) => s + a.qty, 0);
-    const totalKg = items.reduce((s, a) => s + a.kg, 0);
+    const totalGift = items.reduce((s, a) => s + a.gift, 0);
+    // Số kg đã gồm hàng tặng (cũng xuất kho, lên xe)
+    const totalKg = items.reduce((s, a) => s + a.kg + a.giftKg, 0);
     const missingKg = items.some(a => a.missingKg);
-    const orderKg = o => o.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const orderKg = o => o.items.reduce((s, i) => s + (shipKg(i) || 0), 0);
     const multi = d.orders.length > 1;
 
     // Danh sách khách: dạng dòng chữ (không kẻ bảng) cho gọn
@@ -1340,10 +1849,10 @@
       <tr>
         <td style="text-align:center">${k + 1}</td>
         <td>${esc(a.name)}${multi && a.parts.length
-          ? `<div class="slip-parts">${a.parts.map(p => `KH${p.stop}: ${fmtKg(p.qty)}`).join(' · ')}</div>` : ''}</td>
+          ? `<div class="slip-parts">${a.parts.map(p => `KH${p.stop}: ${fmtKg(p.qty + p.gift)}`).join(' · ')}</div>` : ''}</td>
         <td style="text-align:center">${esc(a.unit)}</td>
-        <td style="text-align:right"><b>${fmtKg(a.qty)}</b></td>
-        <td style="text-align:right">${a.hasKg ? fmtKg(a.kg) + (a.missingKg ? '*' : '') : '—'}</td>
+        <td style="text-align:right">${slipQtyHtml(a.qty, a.gift)}</td>
+        <td style="text-align:right">${a.hasKg ? fmtKg(a.kg + a.giftKg) + (a.missingKg ? '*' : '') : '—'}</td>
       </tr>`).join('');
 
     return `
@@ -1374,14 +1883,16 @@
 
         <div class="slip-section">Hàng xuất (đã cộng dồn theo sản phẩm)</div>
         <table class="slip-items">
-          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th><th style="width:55px">Tổng SL</th><th style="width:70px">Số kg</th></tr></thead>
+          <thead><tr><th style="width:30px">#</th><th>Tên hàng</th><th style="width:50px">ĐVT</th>
+            <th style="width:${totalGift ? 80 : 55}px">Tổng SL</th><th style="width:70px">Số kg</th></tr></thead>
           <tbody>${itemRows}</tbody>
           <tfoot><tr>
             <td colspan="3" style="text-align:right"><b>Tổng cộng</b>${t.capacityKg ? ` (tải trọng ${fmtKg(t.capacityKg)} kg)` : ''}</td>
-            <td style="text-align:right"><b>${fmtKg(totalQty)}</b></td>
+            <td style="text-align:right">${slipQtyHtml(totalQty, totalGift)}</td>
             <td style="text-align:right"><b>${fmtKg(totalKg)}</b></td>
           </tr></tfoot>
         </table>
+        ${totalGift ? '<div class="slip-note">SL và số kg đã gồm hàng tặng.</div>' : ''}
         ${multi ? '<div class="slip-note">KH1, KH2...: số lượng của từng khách theo bảng khách hàng ở trên.</div>' : ''}
         ${missingKg ? '<div class="slip-note">(— hoặc *) Có sản phẩm chưa khai báo kg, không tính vào tổng kg.</div>' : ''}
         <div class="slip-sign four">
@@ -1410,7 +1921,7 @@
   /** Chỉnh hàm này để khớp mẫu phiếu giao hàng theo chuyến của công ty */
   function buildTripManifestHtml(d) {
     const t = d.trip;
-    const kgOf = o => o.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const kgOf = o => o.items.reduce((s, i) => s + (shipKg(i) || 0), 0);   // đã gồm hàng tặng
     const total = d.orders.reduce((s, o) => s + kgOf(o), 0);
     const missing = d.orders.some(o => o.items.some(i => i.kg == null));
     const rows = d.orders.map((o, k) => `
@@ -1418,7 +1929,8 @@
         <td style="text-align:center">${k + 1}</td>
         <td><b>${esc(o.customerName)}</b><br><small>${esc(o.orderId)}${o.dailyNo ? ' · STT ' + esc(sttText(o.vehicleType, o.dailyNo)) : ''}</small></td>
         <td>${esc(o.deliveryAddress)}</td>
-        <td>${o.items.map(i => `${esc(i.name)}: <b>${esc(i.qty)}</b> ${esc(i.unit)}`).join('<br>')}</td>
+        <td>${o.items.map(i => `${esc(i.name)}: <b>${fmtKg((Number(i.qty) || 0) + giftOf(i))}</b> ${esc(i.unit)}` +
+          (giftOf(i) ? ` (${esc(i.qty)} + ${giftOf(i)} tặng)` : '')).join('<br>')}</td>
         <td style="text-align:right">${fmtKg(kgOf(o))}</td>
       </tr>`).join('');
     return `
@@ -1989,9 +2501,10 @@
     const loading = o.status === appData.cfg.stLoading;
     const p = checkCount([o]);
     const items = loading
-      ? o.items.map(i => checkLineHtml(o.orderId, i.code, esc(i.name), `${esc(i.qty)} ${esc(i.unit || '')}`,
+      ? o.items.map(i => checkLineHtml(o.orderId, i.code, esc(i.name), shipQtyHtml(i.qty, giftOf(i), i.unit),
           !!i.checkedBy, i.checkedBy ? [i.checkedBy] : [])).join('')
-      : o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span><b>${esc(i.qty)}</b></li>`).join('');
+      : o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span>
+          <b class="text-nowrap ms-2">${shipQtyHtml(i.qty, giftOf(i), i.unit)}</b></li>`).join('');
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100 border-warning">
@@ -2005,7 +2518,7 @@
             </div>
             <div class="fw-bold">${esc(o.customerName)}</div>
             <small class="text-muted d-block">${esc(o.deliveryAddress)}</small>
-            <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)} · ${fmtKg(o.totalKg)} kg</small>
+            <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)} · ${fmtKg(orderShipKg(o))} kg</small>
             ${o.remarks ? `<div class="alert alert-info py-1 px-2 small mb-2">${esc(o.remarks)}</div>` : ''}
             ${loading ? checkProgressHtml(p) : ''}
             ${loading ? `<div class="small mb-3">${items}</div>` : `<ul class="list-unstyled small border-top pt-2 mb-3">${items}</ul>`}
@@ -2023,20 +2536,20 @@
     const tid = escAttr(tripId);
     const loading = !orders.some(o => o.status === appData.cfg.stWaitLoad);
     const p = checkCount(orders);
-    const kg = round2(orders.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
+    const kg = round2(orders.reduce((s, o) => s + orderShipKg(o), 0));   // đã gồm hàng tặng
     const customers = orders.map((o, k) => `
       <li><b>KH${k + 1}</b> ${esc(o.customerName)} <small class="text-muted">· ${esc(o.orderId)} ·</small> ${sttBadge(o.vehicleType, o.dailyNo)}
         <br><small class="text-muted">${esc(o.deliveryAddress)}</small>
         ${o.remarks ? `<br><small class="text-info-emphasis">Ghi chú: ${esc(o.remarks)}</small>` : ''}</li>`).join('');
     const agg = aggregateTripItems(orders);
     const partsHtml = a => orders.length > 1
-      ? `<br><small class="text-muted">${a.parts.map(x => `KH${x.stop}: ${fmtKg(x.qty)}`).join(' · ')}</small>` : '';
+      ? `<br><small class="text-muted">${a.parts.map(x => `KH${x.stop}: ${fmtKg(x.qty + x.gift)}`).join(' · ')}</small>` : '';
     const items = loading
-      ? agg.map(a => checkLineHtml(first.orderId, a.code, esc(a.name) + partsHtml(a), `${fmtKg(a.qty)} ${esc(a.unit)}`,
+      ? agg.map(a => checkLineHtml(first.orderId, a.code, esc(a.name) + partsHtml(a), shipQtyHtml(a.qty, a.gift, a.unit),
           a.lines > 0 && a.checkedLines === a.lines, a.checkedBy)).join('')
       : agg.map(a => `
           <li class="d-flex justify-content-between"><span>${esc(a.name)}${partsHtml(a)}</span>
-          <b class="text-nowrap ms-2">${fmtKg(a.qty)} ${esc(a.unit)}</b></li>`).join('');
+          <b class="text-nowrap ms-2">${shipQtyHtml(a.qty, a.gift, a.unit)}</b></li>`).join('');
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100 border-success">
@@ -2109,7 +2622,7 @@
     const owner = orders.find(o => o.checker);                 // đã giao cho người khác (chưa bắt đầu)
     const resumed = orders.some(o => o.status === appData.cfg.stLoading);   // đang dở, được trả về
     const p = checkCount(orders);
-    const kg = round2(orders.reduce((s, o) => s + (Number(o.totalKg) || 0), 0));
+    const kg = round2(orders.reduce((s, o) => s + orderShipKg(o), 0));   // đã gồm hàng tặng
     const id = escAttr(first.orderId), tid = escAttr(tripId || '');
 
     let btn;
@@ -2138,7 +2651,8 @@
          <ol class="small mb-2 ps-3">${orders.map(o => `<li>${esc(o.customerName)} ${sttBadge(o.vehicleType, o.dailyNo)}</li>`).join('')}</ol>`
       : `<div class="fw-bold">${esc(first.customerName)}</div>
          <small class="text-muted d-block">${esc(first.deliveryAddress)}</small>
-         <small class="d-block text-muted mb-1">${esc(first.productSummary)}</small>`;
+         <small class="d-block text-muted mb-1">${esc((first.items || []).map(i =>
+           `${i.name} (x${(Number(i.qty) || 0) + giftOf(i)}${giftOf(i) ? `, gồm ${giftOf(i)} tặng` : ''})`).join(', '))}</small>`;
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100">

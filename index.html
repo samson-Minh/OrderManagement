@@ -2,7 +2,7 @@
 <html>
 <head>
   <base target="_top">
-  <meta name="app-version" content="2026-12-07.5">
+  <meta name="app-version" content="2026-12-08.5">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
   <?!= include('CSS'); ?>
@@ -140,7 +140,17 @@
     <div id="page-content-wrapper" class="w-100 bg-light">
       <nav class="navbar navbar-expand-lg navbar-light bg-white border-bottom px-4">
         <button class="btn btn-outline-secondary" id="menu-toggle"><i class="bi bi-list"></i></button>
-        <div class="ms-auto fw-bold text-secondary" id="user-info"></div>
+        <!-- ADMIN: chuông đơn chờ in phiếu — tạo nội dung trong renderPrintBell() -->
+        <div class="dropdown ms-auto admin-only" style="display:none">
+          <button class="btn btn-outline-danger btn-sm" type="button" data-bs-toggle="dropdown" aria-expanded="false"
+                  title="Đơn đang chờ in phiếu xuất hàng">
+            <i class="bi bi-bell-fill"></i> Chờ in <span class="badge bg-secondary ms-1" id="printBellCount">0</span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-end shadow" id="printBellMenu" style="min-width:320px;max-height:70vh;overflow:auto">
+            <li class="dropdown-item-text text-muted">Đang tải...</li>
+          </ul>
+        </div>
+        <div class="ms-3 fw-bold text-secondary" id="user-info"></div>
       </nav>
 
       <div class="container-fluid p-4">
@@ -222,6 +232,8 @@
                     <input type="text" class="form-control" id="deliveryAddress" required>
                   </div>
                 </div>
+                <!-- Khu vực của khách (sheet Customers cột E) — tạo trong renderRegionBox() -->
+                <div class="mb-3" id="regionBox" style="display:none"></div>
 
                 <h5 class="border-bottom pb-2 mb-3 mt-4">Mặt Hàng</h5>
                 <div class="table-responsive mb-3">
@@ -237,6 +249,8 @@
                   </table>
                   <button type="button" class="btn btn-sm btn-outline-primary" onclick="addProductRow()"><i class="bi bi-plus-lg"></i> Thêm Sản Phẩm</button>
                 </div>
+                <!-- Tạm tính giá theo khu vực + tổng số bao — tạo trong recalcOrderPrice(). Phiếu in KHÔNG có giá -->
+                <div class="mb-3" id="priceSummary"></div>
 
                 <h5 class="border-bottom pb-2 mb-3 mt-4">Thông Tin Giao Hàng</h5>
                 <!-- Loại xe: thẻ chọn rõ ràng (Xe nhà / Xe khách...), tạo từ các dòng Vehicle trong Settings.
@@ -437,12 +451,15 @@
             <table class="table table-bordered table-sm align-middle">
               <thead class="table-light">
                 <tr><th>Sản phẩm</th><th class="text-center" style="width:70px">ĐVT</th>
-                    <th class="text-end" style="width:90px">Số Lượng</th><th class="text-end" style="width:110px">Số kg</th></tr>
+                    <th class="text-end" style="width:90px">Số Lượng</th><th class="text-end" style="width:110px">Số kg</th>
+                    <th class="text-end" style="width:110px">Đơn giá</th><th class="text-end" style="width:130px">Thành tiền</th></tr>
               </thead>
               <tbody id="modItemsBody"></tbody>
               <tfoot id="modItemsFoot"></tfoot>
             </table>
           </div>
+          <!-- Tổng giá của đơn theo khu vực — tạo trong renderModalOrder() -->
+          <div class="mb-3" id="modPriceBox"></div>
 
           <!-- SỬA ĐƠN (đơn đang xem, hoặc đơn khác trong chuyến) -->
           <div class="card border-primary mb-3" id="modEditBox" style="display:none">
@@ -652,6 +669,9 @@
       </div>
     </div>
   </div>
+
+  <!-- ADMIN: thông báo đơn mới cần in phiếu — tạo trong showNewOrderToasts() -->
+  <div id="newOrderToasts" class="toast-container position-fixed bottom-0 end-0 p-3 d-print-none" style="z-index:2000"></div>
 
   <!-- Vùng in phiếu (chỉ hiện khi in) — phải là con trực tiếp của <body> -->
   <div id="printArea"></div>

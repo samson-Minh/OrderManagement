@@ -12,6 +12,19 @@
 
   .toggled #sidebar-wrapper { margin-left: -250px; }
 
+  /* Menu bên trái: mỗi mục cao >= 56px, có khoảng cách giữa các mục để chạm ngón tay không lệch sang mục khác */
+  #sidebar-wrapper .list-group { gap: 8px; padding: 0 8px; }
+  #sidebar-wrapper .list-group-item {
+    display: flex; align-items: center;
+    min-height: 56px; padding: 14px 16px;
+    font-size: 1.1rem;
+    border: 1px solid rgba(255,255,255,.15) !important;
+    border-radius: 8px !important;
+  }
+  #sidebar-wrapper .list-group-item i { font-size: 1.3rem; }
+  #sidebar-wrapper .list-group-item.active { background-color: #0d6efd !important; border-color: #0d6efd !important; }
+  #menu-toggle { padding: 8px 14px; font-size: 1.3rem; }
+
   .max-w-800 { max-width: 900px; margin: auto; }
   .status-badge { padding: 5px 10px; border-radius: 12px; font-size: 0.85rem; font-weight: bold; white-space: nowrap; }
 
@@ -35,6 +48,15 @@
 
   /* Ô chọn khách hàng / sản phẩm: readonly nhưng trông như ô nhập bình thường */
   .picker-field[readonly] { background-color: #fff; cursor: pointer; }
+  /* Ô "Chạm để chọn khách hàng": to hơn cho dễ chạm */
+  #customerSearch { min-height: 56px; font-size: 1.15rem; padding: 12px 16px; border-width: 2px; }
+  #deliveryAddress{min-height:56px; font-size: 1.15rem; padding: 12px 16px; border-width: 2px;}
+  /* Bảng Mặt Hàng (#itemsTableBody): ô "Chạm để chọn sản phẩm", ô số lượng và nút xóa to hơn cho dễ chạm */
+  #itemsTableBody .item-product,
+  #itemsTableBody .item-qty { min-height: 56px; font-size: 1.15rem; padding: 12px 16px; border-width: 2px; }
+  #itemsTableBody .item-qty { padding: 12px 4px; }
+  #itemsTableBody .btn-danger { min-width: 44px; min-height: 56px; font-size: 1.2rem; }
+  #itemsTable .col-qty { width: 90px; }
   #pickerSearch { font-size: 16px; } /* >=16px để iOS không tự phóng to */
 
   .status-option { padding: 10px; text-align: left; }

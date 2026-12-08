@@ -213,7 +213,31 @@ A Order ID · B Product code · C Product name · D Quantity · E Kg/ĐVT (copie
 A Code · B Name · C Description · D Unit (ĐVT) · E Kg/ĐVT
 
 ### `Customers`
-A Code · B Name · C Phone · D Address
+A Name · B Code · C Phone · D Address · H Region (`MA_KV`, e.g. `KV1`, `NOIO`, `TV` — only Admin can set it from the order form)
+
+### `KhuVuc` (regions)
+A MA_KV · B TEN_KV · C CAC_MOC_SO_LUONG (quantity tiers, display only)
+
+### `BangGia` (price list)
+A MA_GIA · B MA_KV · C MA_SP · D MOC_SL · E SL_TU · F SL_DEN · G DON_GIA · H CHINH_SACH · I MUA_X_BAO · J TANG_Y_BAO
+
+`MA_SP` must equal the product code in `Products` column A. The order form picks the price row where
+`SL_TU <= total bags of the whole order <= SL_DEN`, line amount = qty × DON_GIA, free bags = floor(qty / MUA_X_BAO) × TANG_Y_BAO.
+The server computes prices with the same rule and **saves them** when an order is created and every time an edited
+order is saved (an old order without prices gets them on its next "Lưu đơn", even with no changes). Prices are never printed on the slip.
+
+Saved price columns (for invoicing software):
+
+| Sheet | Column | Content |
+|---|---|---|
+| `Orders` | S | Customer code |
+| `Orders` | T | Region (`MA_KV`) used for pricing — fixed at creation; edits re-price with this region |
+| `Orders` | U | Total bags of the order (decides the price tier) |
+| `Orders` | V | Total free bags |
+| `Orders` | W | Total amount (VND). Empty = could not price (no region / no price list) |
+| `Order_Items` | G | Unit price (VND/bag). Empty = no price for that product in that region |
+| `Order_Items` | H | Line amount = qty × unit price |
+| `Order_Items` | I | Free bags of that line |
 
 ### `Settings` (key / value pairs)
 

@@ -3,7 +3,7 @@
 // ================== CẤU HÌNH ==================
 // Phiên bản code. PHẢI giống APP_VERSION trong JavaScript.html và <meta name="app-version"> trong Index.html.
 // Lệch nhau = chưa dán đủ / chưa deploy bản mới -> màn hình báo đỏ ngay khi mở app.
-const APP_VERSION = '2026-12-07.5';
+const APP_VERSION = '2026-12-08.5';
 
 const CFG = {
   PRINT_VEHICLES: ['XE_KHACH'],           // Loại xe cần in phiếu xuất hàng + giao người kiểm hàng
@@ -34,16 +34,26 @@ const OC = {
   CREW_DOWN: 15,    // O: Bốc xếp xuống (danh sách của lần in / in lại gần nhất)
   TRIP: 16,         // P: Mã chuyến xe (ghép đơn XE_NHA...), trống = chưa ghép
   DRIVER: 17,       // Q: Tài xế của chuyến (đồng bộ khi Lưu chuyến)
-  TRUCK: 18         // R: Xe / biển số của chuyến (đồng bộ khi Lưu chuyến)
+  TRUCK: 18,        // R: Xe / biển số của chuyến (đồng bộ khi Lưu chuyến)
+  // GIÁ — server tính và ghi lúc tạo đơn + lúc lưu sửa đơn (cho phần mềm tính tiền đọc)
+  CUST_CODE: 19,    // S: Mã khách hàng
+  REGION: 20,       // T: Khu vực (MA_KV) dùng để tính giá
+  TOTAL_QTY: 21,    // U: Tổng số bao của đơn (quyết định bậc giá)
+  TOTAL_GIFT: 22,   // V: Tổng bao tặng
+  TOTAL_AMOUNT: 23  // W: Tổng tiền (VND). Trống = không tính được giá (khách chưa có khu vực...)
 };
-const ORDER_COLS = 18;
+const ORDER_COLS = 23;
+const ORDER_PRICE_HEADERS = ['Mã KH', 'Khu Vực', 'Tổng Số Bao', 'Bao Tặng', 'Tổng Tiền'];
 
 // Sheet Products: A Mã | B Tên | C Mô tả | D ĐVT | E Kg/ĐVT
 const PRODUCT_COLS = 5;
 // Sheet Order_Items: A Mã đơn | B Mã SP | C Tên SP | D Số lượng | E Kg/ĐVT (chụp lại lúc tạo đơn)
 //                   | F Đã Kiểm (email người kiểm đã đánh dấu dòng hàng này, trống = chưa kiểm)
-const ITEM_COLS = 6;
+//                   | G Đơn Giá | H Thành Tiền | I Bao Tặng   (server tính lúc tạo đơn / lưu sửa đơn; trống = không có giá)
+const ITEM_COLS = 9;
 const IC_CHECKED = 6;
+const IC_PRICE = 7;
+const ITEM_PRICE_HEADERS = ['Đơn Giá', 'Thành Tiền', 'Bao Tặng'];
 
 /** Sheet Order_Items, bảo đảm đủ cột (sheet cũ chỉ có 5 cột) */
 function itemsSheet_() {
@@ -68,6 +78,17 @@ const TRIP_SHEET = 'ChuyenXe';
 const TC = { ID: 1, CREATED: 2, DRIVER: 3, TRUCK: 4, CREW_UP: 5, CREW_DOWN: 6, NOTE: 7, UPDATED: 8, UPDATED_BY: 9, PRINT_COUNT: 10 };
 const TRIP_COLS = 10;
 const TRIP_HEADERS = ['Mã Chuyến', 'Ngày Tạo', 'Tài Xế', 'Xe', 'Bốc Xếp Lên', 'Bốc Xếp Xuống', 'Ghi Chú', 'Cập Nhật', 'Người Cập Nhật', 'Số Lần In'];
+// Sheet Customers: A Tên khách | B Mã khách | C SĐT | D Địa chỉ | ... | H Khu Vực (MA_KV, vd KV1 / NOIO / TV)
+const CUST_COLS = 8;
+const CUST_CODE_COL = 2;
+const CUST_REGION_COL = 8;        // H
+// Sheet KhuVuc: A MA_KV | B TEN_KV | C CAC_MOC_SO_LUONG
+const REGION_SHEET = 'KhuVuc';
+const REGION_HEADERS = ['MA_KV', 'TEN_KV', 'CAC_MOC_SO_LUONG'];
+// Sheet BangGia: A MA_GIA | B MA_KV | C MA_SP | D MOC_SL | E SL_TU | F SL_DEN | G DON_GIA | H CHINH_SACH | I MUA_X_BAO | J TANG_Y_BAO
+// MA_SP phải trùng Mã sản phẩm (cột A sheet Products). Bậc giá chọn theo TỔNG số bao của đơn: SL_TU <= tổng <= SL_DEN.
+const PRICE_SHEET = 'BangGia';
+const PRICE_HEADERS = ['MA_GIA', 'MA_KV', 'MA_SP', 'MOC_SL', 'SL_TU', 'SL_DEN', 'DON_GIA', 'CHINH_SACH', 'MUA_X_BAO', 'TANG_Y_BAO'];
 // Sheet TaiXe: A Tên | B SĐT | C Ghi chú
 const DRIVER_SHEET = 'TaiXe';
 // Sheet Xe: A Biển số | B Tải trọng (kg) | C Ghi chú
@@ -262,14 +283,29 @@ function nextDailyNo_(vehicle) {
 }
 
 // ================== 3. DỮ LIỆU KHỞI TẠO ==================
+/** Sheet Customers: A Tên khách | B Mã khách | C SĐT | D Địa chỉ | ... | H Khu Vực */
+function readCustomers_() {
+  const sh = ss_().getSheetByName('Customers');
+  ensureCols_(sh, CUST_COLS);
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, CUST_COLS).getValues()
+    .map(c => ({ name: c[0], code: c[1], phone: c[2], address: c[3],
+                 region: String(c[CUST_REGION_COL - 1] || '').trim().toUpperCase() }));
+}
+
+/**
+ * Dữ liệu tính giá cho màn Đặt Hàng: khách hàng + khu vực + bảng giá MỚI NHẤT.
+ * Client gọi mỗi lần mở màn Đặt Hàng, để sửa sheet xong không cần F5 web app.
+ */
+function getOrderFormData() {
+  return { customers: readCustomers_(), regions: readRegions_(), prices: readPrices_() };
+}
+
 function getInitialData() {
   const ss = ss_();
   ensureCols_(ss.getSheetByName('Orders'), ORDER_COLS);
   itemsSheet_();
   ensureCols_(ss.getSheetByName('Products'), PRODUCT_COLS);
-
-  const custSheet = ss.getSheetByName('Customers');
-  const customers = custSheet.getLastRow() > 1 ? custSheet.getRange(2, 1, custSheet.getLastRow() - 1, 4).getValues() : [];
 
   const prodSheet = ss.getSheetByName('Products');
   const products = prodSheet.getLastRow() > 1 ? prodSheet.getRange(2, 1, prodSheet.getLastRow() - 1, PRODUCT_COLS).getValues() : [];
@@ -278,7 +314,9 @@ function getInitialData() {
   const settingsData = setSheet.getLastRow() > 1 ? setSheet.getRange(2, 1, setSheet.getLastRow() - 1, 2).getValues() : [];
 
   return {
-    customers: customers.map(c => ({ code: c[0], name: c[1], phone: c[2], address: c[3] })),
+    customers: readCustomers_(),
+    regions: readRegions_(),
+    prices: readPrices_(),
     products: products.filter(p => p[0] !== '').map(p => ({ code: p[0], name: p[1], desc: p[2], unit: p[3], kg: parseKg_(p[4]) })),
     vehicles: settingsData.filter(r => r[0] === 'Vehicle').map(r => r[1]),
     statuses: settingsData.filter(r => r[0] === 'Status').map(r => r[1]),
@@ -320,25 +358,36 @@ function submitOrder(orderData) {
     const dailyNo = nextDailyNo_(orderData.vehicleType);   // STT riêng theo loại xe
     const status = needPrint ? CFG.ST_NEW_XE_KHACH : CFG.ST_NEW_XE_NHA;
 
+    // Giá: server tự tính theo khu vực của khách (sheet Customers cột H) + bảng giá hiện tại
+    const cust = findCustomer_(orderData.customerCode, orderData.customerName);
+    const pc = calcOrderPrices_(cust ? cust.region : '',
+      orderData.items.map(it => ({ code: it.productCode, qty: it.quantity })));
+    ensurePriceHeaders_();
+
     ordersSheet.appendRow([
       orderId, timestamp, orderData.customerName, orderData.vehicleType,
       orderData.deliveryAddress, orderData.deliveryDate, orderData.remarks,
       status, timestamp, user,
       dailyNo, '', 0,                             // Số lần in = 0, tăng khi bấm In Phiếu
-      '', ''                                      // Bốc xếp lên / xuống: điền lúc in phiếu lần đầu
+      '', '',                                     // Bốc xếp lên / xuống: điền lúc in phiếu lần đầu
+      '', '', '',                                 // Chuyến / Tài xế / Xe: điền khi ghép chuyến
+      cust ? asText_(cust.code) : '', pc.region, pc.totalQty, pc.gifts, pc.total   // S–W: giá
     ]);
 
     // Chụp lại kg/ĐVT hiện tại của sản phẩm -> đổi kg sau này không làm sai đơn cũ
     const pm = productMap_();
-    const itemRows = orderData.items.map(item => {
+    const itemRows = orderData.items.map((item, k) => {
       const p = pm[String(item.productCode).trim()];
-      return [orderId, item.productCode, item.productName, item.quantity, p && p.kg != null ? p.kg : '', ''];
+      const l = pc.lines[k];
+      return [orderId, item.productCode, item.productName, item.quantity, p && p.kg != null ? p.kg : '', '',
+              l.price, l.amount, l.gift];
     });
     itemsSheet.getRange(itemsSheet.getLastRow() + 1, 1, itemRows.length, ITEM_COLS).setValues(itemRows);
 
     recordStatusHistory(orderId, 'None', status, `Tạo đơn ${orderData.vehicleType} - STT ${sttText_(orderData.vehicleType, dailyNo)}`);
 
-    return { success: true, orderId, dailyNo, vehicleType: orderData.vehicleType, needPrint };
+    return { success: true, orderId, dailyNo, vehicleType: orderData.vehicleType, needPrint,
+             total: pc.total, region: pc.region, missingPrice: pc.missing };
   });
 }
 
@@ -348,7 +397,8 @@ function getOrderItems_(orderId) {
   if (sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, ITEM_COLS).getValues()
     .filter(r => r[0] === orderId)
-    .map(r => ({ code: r[1], name: r[2], qty: r[3], kgPerUnit: parseKg_(r[4]), checkedBy: String(r[IC_CHECKED - 1] || '').trim() }));
+    .map(r => ({ code: r[1], name: r[2], qty: r[3], kgPerUnit: parseKg_(r[4]), checkedBy: String(r[IC_CHECKED - 1] || '').trim(),
+                 gift: numOrNull_(r[IC_PRICE + 1]) }));   // cột I Bao Tặng (in trên phiếu xuất kho)
 }
 
 function readPrintData_(orderId) {
@@ -647,6 +697,126 @@ function saveProductKg(list) {
     sh.getRange(2, 5, n, 1).setValues(kgCol);
     if (!String(sh.getRange(1, 5).getValue()).trim()) sh.getRange(1, 5).setValue('Kg/ĐVT').setFontWeight('bold');
     return { success: true, changed };
+  });
+}
+
+// ================== 5c2. KHU VỰC + BẢNG GIÁ ==================
+/** Danh sách khu vực từ sheet KhuVuc. Chưa có sheet -> [] (app vẫn chạy, chỉ không tính được giá) */
+function readRegions_() {
+  const sh = ss_().getSheetByName(REGION_SHEET);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getDisplayValues()
+    .filter(r => String(r[0]).trim())
+    .map(r => ({ code: String(r[0]).trim().toUpperCase(), name: String(r[1]).trim(), tiers: String(r[2]).trim() }));
+}
+
+/** Bảng giá từ sheet BangGia (mọi giá trị là chữ / số, không có ô ngày -> gửi được qua google.script.run) */
+function readPrices_() {
+  const sh = ss_().getSheetByName(PRICE_SHEET);
+  if (!sh || sh.getLastRow() < 2) return [];
+  // Ô số -> dùng luôn; ô chữ kiểu "38.000" (dấu chấm ngăn nghìn) -> bỏ dấu chấm
+  const num = v => {
+    if (typeof v === 'number') return isFinite(v) ? v : 0;
+    const n = Number(String(v == null ? '' : v).replace(/[.\s]/g, '').replace(',', '.'));
+    return isFinite(n) ? n : 0;
+  };
+  return sh.getRange(2, 1, sh.getLastRow() - 1, PRICE_HEADERS.length).getValues()
+    .filter(r => String(r[1]).trim() && String(r[2]).trim())
+    .map(r => ({
+      kv: String(r[1]).trim().toUpperCase(), sp: String(r[2]).trim().toUpperCase(), moc: String(r[3]).trim(),
+      from: num(r[4]), to: num(r[5]), price: num(r[6]), policy: String(r[7] || '').trim(),
+      buyX: num(r[8]), freeY: num(r[9])
+    }));
+}
+
+/** Ô số -> số; ô trống / không phải số -> null */
+function numOrNull_(v) {
+  if (v === '' || v == null) return null;
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/[.\s]/g, '').replace(',', '.'));
+  return isFinite(n) ? n : null;
+}
+
+/**
+ * Tìm khách trong sheet Customers: theo mã (ưu tiên), không có mã thì theo tên (chỉ khi tên không trùng).
+ * @return {{code, name, region}|null}
+ */
+function findCustomer_(code, name) {
+  const sh = ss_().getSheetByName('Customers');
+  if (!sh || sh.getLastRow() < 2) return null;
+  ensureCols_(sh, CUST_COLS);
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, CUST_COLS).getValues();
+  const c = String(code == null ? '' : code).trim();
+  const n = String(name == null ? '' : name).trim();
+  let hit = c ? rows.filter(r => String(r[CUST_CODE_COL - 1]).trim() === c) : [];
+  if (!hit.length && n) hit = rows.filter(r => String(r[0]).trim() === n);
+  if (hit.length !== 1) return null;   // không có / trùng tên -> không đoán
+  const r = hit[0];
+  return { code: String(r[CUST_CODE_COL - 1]).trim(), name: String(r[0]).trim(),
+           region: String(r[CUST_REGION_COL - 1] || '').trim().toUpperCase() };
+}
+
+/**
+ * Tính giá đơn theo khu vực — CÙNG quy tắc với calcPrices() trong JavaScript.html:
+ * bậc giá theo TỔNG số bao của đơn; thành tiền = SL × đơn giá; bao tặng = floor(SL / MUA_X_BAO) × TANG_Y_BAO.
+ * Dòng không có giá -> ô trống. Không dòng nào có giá -> tổng tiền / bao tặng trống.
+ * @param {Array<{code, qty}>} items
+ */
+function calcOrderPrices_(regionCode, items) {
+  const kv = String(regionCode || '').trim().toUpperCase();
+  const prices = kv ? readPrices_().filter(p => p.kv === kv) : [];
+  const totalQty = items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
+  let total = 0, gifts = 0, priced = 0;
+  const lines = items.map(i => {
+    const qty = Number(i.qty) || 0;
+    const sp = String(i.code == null ? '' : i.code).trim().toUpperCase();
+    const p = qty ? prices.find(x => x.sp === sp && x.from <= totalQty && totalQty <= x.to) : null;
+    if (!p) return { price: '', amount: '', gift: '' };
+    const amount = qty * p.price;
+    const gift = p.buyX > 0 ? Math.floor(qty / p.buyX) * p.freeY : 0;
+    total += amount;
+    gifts += gift;
+    priced++;
+    return { price: p.price, amount: amount, gift: gift };
+  });
+  return { region: kv, totalQty: totalQty, total: priced ? total : '', gifts: priced ? gifts : '',
+           lines: lines, missing: items.length - priced };
+}
+
+/** Ghi tiêu đề các cột giá (Orders S–W, Order_Items G–I) nếu đang trống — không đè tiêu đề đã có */
+function ensurePriceHeaders_() {
+  const osh = ss_().getSheetByName('Orders');
+  ensureCols_(osh, ORDER_COLS);
+  const oh = osh.getRange(1, OC.CUST_CODE, 1, ORDER_PRICE_HEADERS.length);
+  if (oh.getValues()[0].every(v => !String(v).trim())) oh.setValues([ORDER_PRICE_HEADERS]).setFontWeight('bold');
+  const ish = itemsSheet_();
+  const ih = ish.getRange(1, IC_PRICE, 1, ITEM_PRICE_HEADERS.length);
+  if (ih.getValues()[0].every(v => !String(v).trim())) ih.setValues([ITEM_PRICE_HEADERS]).setFontWeight('bold');
+}
+
+/** ADMIN: lưu khu vực cho 1 khách hàng (sheet Customers cột H) */
+function setCustomerRegion(customerCode, regionCode) {
+  return withLock_(() => {
+    requireAdmin_();
+    const code = String(customerCode == null ? '' : customerCode).trim();
+    const kv = String(regionCode == null ? '' : regionCode).trim().toUpperCase();
+    if (!code) throw new Error('Thiếu mã khách hàng');
+    if (!readRegions_().some(r => r.code === kv)) throw new Error('Khu vực không hợp lệ: ' + kv);
+
+    const sh = ss_().getSheetByName('Customers');
+    ensureCols_(sh, CUST_COLS);
+    if (sh.getLastRow() < 2) throw new Error('Sheet Customers chưa có khách hàng');
+    const codes = sh.getRange(2, CUST_CODE_COL, sh.getLastRow() - 1, 1).getValues();
+    const i = codes.findIndex(r => String(r[0]).trim() === code);
+    if (i < 0) throw new Error('Không tìm thấy khách hàng mã ' + code);
+
+    const cell = sh.getRange(i + 2, CUST_REGION_COL);
+    const old = String(cell.getValue() || '').trim();
+    cell.setValue(kv);
+    if (!String(sh.getRange(1, CUST_REGION_COL).getValue()).trim()) {
+      sh.getRange(1, CUST_REGION_COL).setValue('Khu Vực').setFontWeight('bold');
+    }
+    console.log(`setCustomerRegion: ${code} ${old || '(trống)'} -> ${kv} bởi ${currentUser_()}`);
+    return { success: true, code: code, region: kv, old: old };
   });
 }
 
@@ -1053,20 +1223,33 @@ function dispatchQueue_(skip) {
   return assigned;
 }
 
+/** Kg thực xuất của 1 dòng hàng = (SL + bao tặng) × kg/ĐVT; chưa khai báo kg -> null */
+function shipKg_(i) {
+  if (i.kg == null) return null;
+  return Math.round((Number(i.kg) + (Number(i.gift) || 0) * (Number(i.kgPerUnit) || 0)) * 100) / 100;
+}
+
+/** Ô số lượng trong email kiểm hàng: SỐ PHẢI XUẤT = bán + tặng, kèm "(20 + 2 tặng)" nếu có hàng tặng */
+function shipQtyHtml_(qty, gift) {
+  const q = Number(qty) || 0, g = Number(gift) || 0;
+  return `<b>${fmtKg_(q + g)}</b>` + (g ? `<br><small style="color:#198754">(${fmtKg_(q)} + ${fmtKg_(g)} tặng)</small>` : '');
+}
+
 /** @param {string=} note dòng thêm vào đầu email (vd: "Được giao lại từ ..., đã kiểm 3/5 dòng") */
 function sendCheckerEmail_(checker, orderId, note) {
   try {
     const p = readPrintData_(orderId).data;
     const url = ScriptApp.getService().getUrl() + '?view=checker';
-    // Bảng hàng giống phiếu in: không có mã hàng, có Số kg từng dòng + dòng tổng
+    // Bảng hàng giống phiếu in: không có mã hàng, có Số kg từng dòng + dòng tổng. SL và kg đã gồm hàng tặng.
     const totalQty = p.items.reduce((s, i) => s + (Number(i.qty) || 0), 0);
-    const totalKg = p.items.reduce((s, i) => s + (i.kg != null ? Number(i.kg) : 0), 0);
+    const totalGift = p.items.reduce((s, i) => s + (Number(i.gift) || 0), 0);
+    const totalKg = p.items.reduce((s, i) => s + (shipKg_(i) || 0), 0);
     const missingKg = p.items.some(i => i.kg == null);
     const td = 'style="border:1px solid #999;padding:6px"';
     const rows = p.items.map((it, i) =>
       `<tr><td ${td} align="center">${i + 1}</td><td ${td}>${escHtml_(it.name)}</td>` +
-      `<td ${td} align="center">${escHtml_(it.unit)}</td><td ${td} align="right"><b>${escHtml_(it.qty)}</b></td>` +
-      `<td ${td} align="right">${it.kg != null ? fmtKg_(it.kg) : '—'}</td></tr>`).join('');
+      `<td ${td} align="center">${escHtml_(it.unit)}</td><td ${td} align="right">${shipQtyHtml_(it.qty, it.gift)}</td>` +
+      `<td ${td} align="right">${it.kg != null ? fmtKg_(shipKg_(it)) : '—'}</td></tr>`).join('');
     MailApp.sendEmail({
       to: checker.email,
       subject: `[Kiểm hàng] STT ${sttText_(p.vehicleType, p.dailyNo)} - ${orderId} - ${p.customerName}`,
@@ -1081,7 +1264,7 @@ function sendCheckerEmail_(checker, orderId, note) {
         `<table cellspacing="0" style="border-collapse:collapse">` +
         `<tr style="background:#eee"><th ${td}>#</th><th ${td}>Tên hàng</th><th ${td}>ĐVT</th><th ${td}>SL</th><th ${td}>Số kg</th></tr>` +
         rows +
-        `<tr><td ${td} colspan="3" align="right"><b>Tổng cộng</b></td><td ${td} align="right"><b>${totalQty}</b></td>` +
+        `<tr><td ${td} colspan="3" align="right"><b>Tổng cộng</b></td><td ${td} align="right">${shipQtyHtml_(totalQty, totalGift)}</td>` +
         `<td ${td} align="right"><b>${fmtKg_(totalKg)}</b></td></tr></table>` +
         (missingKg ? '<p style="font-size:12px;font-style:italic">(—) Sản phẩm chưa khai báo kg, không tính vào tổng kg.</p>' : '') +
         `<p><a href="${url}" style="background:#0d6efd;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">` +
@@ -1097,9 +1280,10 @@ function aggregateItems_(orders) {
   const map = {}, keys = [];
   orders.forEach(o => o.items.forEach(i => {
     const key = String(i.code).trim() + '|' + (i.unit || '');
-    if (!map[key]) { map[key] = { name: i.name, unit: i.unit || '', qty: 0, kg: 0, hasKg: false }; keys.push(key); }
+    if (!map[key]) { map[key] = { name: i.name, unit: i.unit || '', qty: 0, gift: 0, kg: 0, hasKg: false }; keys.push(key); }
     map[key].qty += Number(i.qty) || 0;
-    if (i.kg != null) { map[key].kg += Number(i.kg); map[key].hasKg = true; }
+    map[key].gift += Number(i.gift) || 0;
+    if (i.kg != null) { map[key].kg += shipKg_(i); map[key].hasKg = true; }   // kg đã gồm hàng tặng
   }));
   return keys.map(k => map[k]).sort((a, b) => String(a.name).localeCompare(String(b.name), 'vi'));
 }
@@ -1114,13 +1298,14 @@ function sendTripCheckerEmail_(checker, tripId, note) {
     const td = 'style="border:1px solid #999;padding:6px"';
     const items = aggregateItems_(d.orders);
     const totalQty = items.reduce((s, a) => s + a.qty, 0);
+    const totalGift = items.reduce((s, a) => s + a.gift, 0);
     const totalKg = items.reduce((s, a) => s + a.kg, 0);
     const custRows = d.orders.map((o, k) =>
       `<tr><td ${td} align="center">KH${k + 1}</td><td ${td}><b>${escHtml_(o.customerName)}</b><br>` +
       `<small>${escHtml_(o.orderId)} · STT ${sttHtml_(o.vehicleType, o.dailyNo)}</small></td><td ${td}>${escHtml_(o.deliveryAddress)}</td></tr>`).join('');
     const itemRows = items.map((a, k) =>
       `<tr><td ${td} align="center">${k + 1}</td><td ${td}>${escHtml_(a.name)}</td><td ${td} align="center">${escHtml_(a.unit)}</td>` +
-      `<td ${td} align="right"><b>${fmtKg_(a.qty)}</b></td><td ${td} align="right">${a.hasKg ? fmtKg_(a.kg) : '—'}</td></tr>`).join('');
+      `<td ${td} align="right">${shipQtyHtml_(a.qty, a.gift)}</td><td ${td} align="right">${a.hasKg ? fmtKg_(a.kg) : '—'}</td></tr>`).join('');
     MailApp.sendEmail({
       to: checker.email,
       subject: `[Kiểm hàng] Chuyến ${tripId} - ${d.orders.length} đơn - ${d.trip.truck || 'chưa chọn xe'}`,
@@ -1136,7 +1321,7 @@ function sendTripCheckerEmail_(checker, tripId, note) {
         `<p><b>Hàng xuất (đã cộng dồn)</b></p><table cellspacing="0" style="border-collapse:collapse">` +
         `<tr style="background:#eee"><th ${td}>#</th><th ${td}>Tên hàng</th><th ${td}>ĐVT</th><th ${td}>Tổng SL</th><th ${td}>Số kg</th></tr>` +
         itemRows +
-        `<tr><td ${td} colspan="3" align="right"><b>Tổng cộng</b></td><td ${td} align="right"><b>${fmtKg_(totalQty)}</b></td>` +
+        `<tr><td ${td} colspan="3" align="right"><b>Tổng cộng</b></td><td ${td} align="right">${shipQtyHtml_(totalQty, totalGift)}</td>` +
         `<td ${td} align="right"><b>${fmtKg_(totalKg)}</b></td></tr></table>` +
         `<p><a href="${url}" style="background:#0d6efd;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">` +
         `Mở màn hình Kiểm Hàng</a></p>`
@@ -1510,6 +1695,27 @@ function getOrders(opts) {
 }
 
 /**
+ * ADMIN: đơn đang "Chờ IN Phiếu Xuất Hàng" — để báo đơn mới cần in (client gọi định kỳ ~25 giây).
+ * Chỉ đọc sheet Orders (không đọc Order_Items) cho nhẹ. Không phải Admin -> [].
+ * @return {Array<{orderId, createdDate, customerName, vehicleType, dailyNo, totalQty, gifts, createdBy}>} cũ nhất trước
+ */
+function getPrintQueue() {
+  if (!isAdmin_()) return [];
+  const sh = ss_().getSheetByName('Orders');
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_COLS).getValues()
+    .filter(r => r[OC.ID - 1] !== '' && r[OC.STATUS - 1] === CFG.ST_NEW_XE_KHACH)
+    .map(r => ({
+      orderId: String(r[OC.ID - 1]), createdDate: toIso(r[OC.CREATED - 1]),
+      customerName: String(r[OC.CUSTOMER - 1]), vehicleType: plain_(r[OC.VEHICLE - 1]),
+      dailyNo: plain_(r[OC.DAILY_NO - 1]),
+      totalQty: numOrNull_(r[OC.TOTAL_QTY - 1]), gifts: numOrNull_(r[OC.TOTAL_GIFT - 1]),
+      createdBy: String(plain_(r[OC.UPDATED_BY - 1]) || '')   // lúc chờ in = người tạo đơn
+    }))
+    .sort((a, b) => timeOf_(a.createdDate) - timeOf_(b.createdDate));
+}
+
+/**
  * Cho màn hình Báo Cáo / Cập Nhật Trạng Thái.
  * opts.all = false (mặc định): chỉ tải đơn còn mở + đơn đã đóng cập nhật trong CFG.ORDER_DAYS ngày gần đây.
  * Trả về {orders, hidden (số đơn cũ không tải), total, ms}
@@ -1548,7 +1754,9 @@ function getOrdersData(opts) {
     itemsMap[row[0]].push({
       code: plain_(row[1]), name: plain_(row[2]), qty: plain_(row[3]), unit: plain_(p.unit || ''), kgPerUnit: kgPerUnit,
       kg: kgPerUnit != null ? Math.round(qty * kgPerUnit * 100) / 100 : null,
-      checkedBy: String(plain_(row[IC_CHECKED - 1]) || '').trim()   // trống = chưa kiểm
+      checkedBy: String(plain_(row[IC_CHECKED - 1]) || '').trim(),  // trống = chưa kiểm
+      // Giá đã lưu (null = không có giá / đơn chưa lưu giá)
+      unitPrice: numOrNull_(row[IC_PRICE - 1]), amount: numOrNull_(row[IC_PRICE]), gift: numOrNull_(row[IC_PRICE + 1])
     });
   });
 
@@ -1568,6 +1776,10 @@ function getOrdersData(opts) {
       tripId: String(row[OC.TRIP - 1] || '').trim(),
       driver: String(plain_(row[OC.DRIVER - 1]) || '').trim(),
       truck: String(plain_(row[OC.TRUCK - 1]) || '').trim(),
+      customerCode: String(plain_(row[OC.CUST_CODE - 1]) || '').trim(),
+      region: String(plain_(row[OC.REGION - 1]) || '').trim().toUpperCase(),
+      priceTotal: numOrNull_(row[OC.TOTAL_AMOUNT - 1]),      // null = đơn chưa lưu giá
+      giftTotal: numOrNull_(row[OC.TOTAL_GIFT - 1]),
       items: items
     };
   }).reverse();
@@ -1737,30 +1949,49 @@ function updateOrderDetails(orderId, d) {
     const sameOrder = oldItems.length === items.length &&
       oldItems.every((o, k) => String(o.code).trim() === items[k].code && String(o.name) === items[k].name);
     if (itemChanges.length) changes.push('Hàng: ' + itemChanges.join(', '));
-    if (!changes.length && sameOrder) return { success: true, unchanged: true };
+    // Đơn chưa có giá (tạo trước khi có tính năng lưu giá): bấm Lưu dù không sửa gì cũng ghi giá
+    const oldTotal = numOrNull_(row[OC.TOTAL_AMOUNT - 1]);
+    if (!changes.length && sameOrder && oldTotal != null) return { success: true, unchanged: true };
 
-    if (itemChanges.length || !sameOrder) {
-      const pm = productMap_();
-      const oldKg = {}, oldChecked = {};
-      oldItems.forEach(i => {
-        const c = String(i.code).trim();
-        if (i.kgPerUnit != null) oldKg[c] = i.kgPerUnit;
-        if (i.checkedBy) oldChecked[c] = i.checkedBy;
-      });
-      const rows = items.map(it => {
-        const p = pm[it.code];
-        const kg = it.code in oldKg ? oldKg[it.code] : (p && p.kg != null ? p.kg : '');
-        // Giữ dấu "đã kiểm" nếu số lượng sản phẩm đó không đổi; đổi số lượng -> phải kiểm lại
-        const chk = oldChecked[it.code] && oldQ[it.code] === newQ[it.code] ? oldChecked[it.code] : '';
-        return [orderId, it.code, it.name, it.qty, kg, chk];
-      });
-      replaceOrderItems_(orderId, rows);
+    // Giá: khu vực đã lưu trên đơn (lúc tạo); đơn cũ chưa có -> lấy khu vực hiện tại của khách.
+    // Luôn tính lại TẤT CẢ dòng: đổi số lượng 1 dòng có thể đổi tổng số bao -> đổi bậc giá mọi dòng.
+    let custCode = String(row[OC.CUST_CODE - 1] || '').trim();
+    let region = String(row[OC.REGION - 1] || '').trim().toUpperCase();
+    if (!region) {
+      const c = findCustomer_(custCode, row[OC.CUSTOMER - 1]);
+      if (c) { custCode = c.code; region = c.region; }
     }
+    const pc = calcOrderPrices_(region, items);
+    ensurePriceHeaders_();
+
+    const pm = productMap_();
+    const oldKg = {}, oldChecked = {};
+    oldItems.forEach(i => {
+      const c = String(i.code).trim();
+      if (i.kgPerUnit != null) oldKg[c] = i.kgPerUnit;
+      if (i.checkedBy) oldChecked[c] = i.checkedBy;
+    });
+    const rows = items.map((it, k) => {
+      const p = pm[it.code];
+      const kg = it.code in oldKg ? oldKg[it.code] : (p && p.kg != null ? p.kg : '');
+      // Giữ dấu "đã kiểm" nếu số lượng sản phẩm đó không đổi; đổi số lượng -> phải kiểm lại
+      const chk = oldChecked[it.code] && oldQ[it.code] === newQ[it.code] ? oldChecked[it.code] : '';
+      const l = pc.lines[k];
+      return [orderId, it.code, it.name, it.qty, kg, chk, l.price, l.amount, l.gift];
+    });
+    replaceOrderItems_(orderId, rows);
 
     sh.getRange(r, OC.ADDRESS, 1, 2).setValues([[addr, dateVal]]);
     sh.getRange(r, OC.UPDATED, 1, 2).setValues([[new Date(), currentUser_() || 'Unknown User']]);
+    sh.getRange(r, OC.CUST_CODE, 1, 5)
+      .setValues([[custCode ? asText_(custCode) : '', pc.region, pc.totalQty, pc.gifts, pc.total]]);
+
+    const newTotal = pc.total === '' ? null : pc.total;
+    if (oldTotal !== newTotal) {
+      changes.push(`Tổng tiền: ${oldTotal == null ? '(chưa có)' : fmtKg_(oldTotal)} → ${newTotal == null ? '(không tính được)' : fmtKg_(newTotal)} đ`);
+    }
     recordStatusHistory(orderId, status, status, ('Sửa đơn: ' + (changes.join('; ') || 'sắp xếp lại dòng hàng')).substring(0, 1000));
-    return { success: true };
+    return { success: true, total: pc.total, region: pc.region, missingPrice: pc.missing };
   });
 }
 
@@ -1848,6 +2079,7 @@ function setupXeKhachFeature() {
   osh.getRange(1, OC.DAILY_NO, 1, 8)
     .setValues([['STT Ngày', 'Người Kiểm Hàng', 'Số Lần In', 'Bốc Xếp Lên', 'Bốc Xếp Xuống', 'Mã Chuyến', 'Tài Xế', 'Xe']])
     .setFontWeight('bold');
+  ensurePriceHeaders_();   // Orders S–W, Order_Items G–I (chỉ ghi nếu đang trống)
 
   const ish = itemsSheet_();
   ish.getRange(1, 5, 1, 2).setValues([['Kg/ĐVT', 'Đã Kiểm']]).setFontWeight('bold');
@@ -1861,6 +2093,13 @@ function setupXeKhachFeature() {
   tripSheet_();
   driverSheet_();
   truckSheet_();
+  simpleSheet_(REGION_SHEET, REGION_HEADERS);   // dán dữ liệu KHU_VUC vào đây
+  simpleSheet_(PRICE_SHEET, PRICE_HEADERS);     // dán dữ liệu BANG_GIA vào đây
+  const csh = ss.getSheetByName('Customers');
+  ensureCols_(csh, CUST_COLS);
+  if (!String(csh.getRange(1, CUST_REGION_COL).getValue()).trim()) {   // giữ tiêu đề đang có
+    csh.getRange(1, CUST_REGION_COL).setValue('Khu Vực').setFontWeight('bold');
+  }
 
   const st = ss.getSheetByName('Settings');
   const existing = st.getLastRow() > 1 ? st.getRange(2, 1, st.getLastRow() - 1, 2).getValues() : [];
