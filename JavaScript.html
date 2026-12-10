@@ -321,10 +321,54 @@
     bootstrap.Modal.getOrCreateInstance(document.getElementById('pickerModal')).show();
   }
 
+  /** Tách chuỗi (đã normVN) thành các từ, bỏ dấu câu/khoảng trắng */
+  function vnTokens(s) {
+    return s.split(/[^a-z0-9]+/).filter(Boolean);
+  }
+
+  /**
+   * Chấm điểm 1 kết quả để xếp hạng. Ưu tiên (cao -> thấp):
+   * khớp nguyên cụm trong tên > từ gõ trùng NGUYÊN 1 từ trong tên > đầu từ > nằm giữa từ
+   * ("anh" trong "Anh Bé" hơn "anh" trong "Thanh"); khớp trong tên hơn khớp ở địa chỉ/SĐT.
+   */
+  function pickerScore(o, words) {
+    if (!words.length) return 0;
+    const name = normVN(o.label);
+    const nameTok = vnTokens(name);
+    const keyTok = vnTokens(o.key);
+    const phrase = words.join(' ');
+    const nameJoined = ' ' + nameTok.join(' ') + ' ';
+    let score = 0;
+
+    // Cả cụm đã gõ
+    if (nameTok.join(' ') === phrase) score += 1000;
+    else if (nameJoined.startsWith(' ' + phrase + ' ')) score += 400;
+    else if (nameJoined.includes(' ' + phrase + ' ')) score += 300;
+    else if (nameJoined.includes(' ' + phrase)) score += 150;
+    else if ((' ' + keyTok.join(' ') + ' ').includes(' ' + phrase + ' ')) score += 60;
+
+    // Từng từ
+    words.forEach(w => {
+      if (nameTok.includes(w)) score += 40;
+      else if (nameTok.some(t => t.startsWith(w))) score += 20;
+      else if (name.includes(w)) score += 5;
+      else if (keyTok.includes(w)) score += 10;
+      else if (keyTok.some(t => t.startsWith(w))) score += 4;
+    });
+
+    if (nameTok.length && nameTok[0].startsWith(words[0])) score += 15;  // khớp ngay đầu tên
+    return score;
+  }
+
   function renderPicker() {
     const q = document.getElementById('pickerSearch').value.trim();
     const words = normVN(q).split(/\s+/).filter(Boolean);
-    const hits = picker.options.filter(o => words.every(w => o.key.includes(w))).slice(0, 50);
+    const hits = picker.options
+      .filter(o => words.every(w => o.key.includes(w)))
+      .map((o, idx) => ({ o, idx, score: pickerScore(o, words) }))
+      .sort((a, b) => b.score - a.score || a.idx - b.idx)   // điểm cao trước; bằng điểm giữ thứ tự sheet
+      .slice(0, 50)
+      .map(x => x.o);
 
     let html = hits.map((o, i) => `
       <button type="button" class="list-group-item list-group-item-action py-3" data-i="${i}">
