@@ -147,17 +147,18 @@
     if (!alertAudio || !alertSoundOn()) return;
     try {
       const t0 = alertAudio.currentTime;
-      [880, 1175].forEach((freq, k) => {
-        const t = t0 + k * 0.18;
+      // 4 tiếng "ting-ting-ting-ting", sóng tam giác + âm lượng tối đa (1.0) để nghe rõ trong kho ồn
+      [880, 1175, 880, 1175].forEach((freq, k) => {
+        const t = t0 + k * 0.25;
         const osc = alertAudio.createOscillator(), gain = alertAudio.createGain();
-        osc.type = 'sine';
+        osc.type = 'triangle';
         osc.frequency.value = freq;
         gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+        gain.gain.exponentialRampToValueAtTime(1.0, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
         osc.connect(gain).connect(alertAudio.destination);
         osc.start(t);
-        osc.stop(t + 0.45);
+        osc.stop(t + 0.55);
       });
     } catch (e) {}
   }
@@ -2512,10 +2513,10 @@
     const who = checked && by.length ? `<br><small class="text-success">✓ ${esc(by.map(checkerNameOf).join(', '))}</small>` : '';
     return `
       <label class="d-flex align-items-start gap-2 py-1 border-bottom" style="cursor:pointer">
-        <input type="checkbox" class="form-check-input mt-1 flex-shrink-0" style="width:1.4em;height:1.4em"
+        <input type="checkbox" class="form-check-input mt-1 flex-shrink-0" style="width:1.5em;height:1.5em"
                data-oid="${escAttr(orderId)}" data-code="${escAttr(code)}" ${checked ? 'checked' : ''} onchange="toggleItemCheck(this)">
         <span class="flex-grow-1 ${checked ? 'text-muted' : ''}">${nameHtml}${who}</span>
-        <b class="text-nowrap ms-2">${qtyText}</b>
+        <b class="text-nowrap ms-2 chk-qty">${qtyText}</b>
       </label>`;
   }
 
@@ -2547,14 +2548,14 @@
     const items = loading
       ? o.items.map(i => checkLineHtml(o.orderId, i.code, esc(i.name), shipQtyHtml(i.qty, giftOf(i), i.unit),
           !!i.checkedBy, i.checkedBy ? [i.checkedBy] : [])).join('')
-      : o.items.map(i => `<li class="d-flex justify-content-between"><span>${esc(i.name)}</span>
-          <b class="text-nowrap ms-2">${shipQtyHtml(i.qty, giftOf(i), i.unit)}</b></li>`).join('');
+      : o.items.map(i => `<li class="d-flex justify-content-between py-1"><span>${esc(i.name)}</span>
+          <b class="text-nowrap ms-2 chk-qty">${shipQtyHtml(i.qty, giftOf(i), i.unit)}</b></li>`).join('');
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100 border-warning">
           <div class="card-body">
             <div class="d-flex justify-content-between align-items-start mb-2">
-              <div><div class="text-muted small">STT</div>${sttBadge(o.vehicleType, o.dailyNo, 'xl')}</div>
+              <div><div class="text-muted small">STT</div>${sttBadge(o.vehicleType, o.dailyNo, 'md')}</div>
               <div class="text-end">
                 <strong>${id}</strong><br>
                 <span class="status-badge ${getBadgeClass(o.status)}">${esc(o.status)}</span>
@@ -2565,7 +2566,7 @@
             <small class="d-block mb-2">${esc(o.vehicleType)} · Giao: ${fmtDate(o.deliveryDate)} · ${fmtKg(orderShipKg(o))} kg</small>
             ${o.remarks ? `<div class="alert alert-info py-1 px-2 small mb-2">${esc(o.remarks)}</div>` : ''}
             ${loading ? checkProgressHtml(p) : ''}
-            ${loading ? `<div class="small mb-3">${items}</div>` : `<ul class="list-unstyled small border-top pt-2 mb-3">${items}</ul>`}
+            ${loading ? `<div class="chk-items mb-3">${items}</div>` : `<ul class="list-unstyled chk-items border-top pt-2 mb-3">${items}</ul>`}
             ${taskActionsHtml(o.orderId, '', loading, p)}
             <button class="btn btn-link btn-sm w-100 mt-1" onclick="printSlip('${escAttr(o.orderId)}', this)">
               <i class="bi bi-printer"></i> In lại phiếu</button>
@@ -2592,8 +2593,8 @@
       ? agg.map(a => checkLineHtml(first.orderId, a.code, esc(a.name) + partsHtml(a), shipQtyHtml(a.qty, a.gift, a.unit),
           a.lines > 0 && a.checkedLines === a.lines, a.checkedBy)).join('')
       : agg.map(a => `
-          <li class="d-flex justify-content-between"><span>${esc(a.name)}${partsHtml(a)}</span>
-          <b class="text-nowrap ms-2">${shipQtyHtml(a.qty, a.gift, a.unit)}</b></li>`).join('');
+          <li class="d-flex justify-content-between py-1"><span>${esc(a.name)}${partsHtml(a)}</span>
+          <b class="text-nowrap ms-2 chk-qty">${shipQtyHtml(a.qty, a.gift, a.unit)}</b></li>`).join('');
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100 border-success">
@@ -2610,7 +2611,7 @@
             <ol class="list-unstyled small mb-2">${customers}</ol>
             <div class="small fw-bold border-top pt-2">Hàng xuất (đã cộng dồn)</div>
             ${loading ? checkProgressHtml(p) : ''}
-            ${loading ? `<div class="small mb-3">${items}</div>` : `<ul class="list-unstyled small mb-3">${items}</ul>`}
+            ${loading ? `<div class="chk-items mb-3">${items}</div>` : `<ul class="list-unstyled chk-items mb-3">${items}</ul>`}
             ${taskActionsHtml(first.orderId, tripId, loading, p)}
             <button class="btn btn-link btn-sm w-100 mt-1" onclick="printTripSlipById('${tid}', this)">
               <i class="bi bi-printer"></i> In lại phiếu xuất hàng chuyến</button>
@@ -2687,7 +2688,7 @@
       ? `<div><div class="text-muted small">CHUYẾN</div><div class="fw-bold fs-4">${esc(tripId)}</div></div>
          <div class="text-end small"><strong>${orders.length} đơn · ${fmtKg(kg)} kg</strong><br>
            <span class="status-badge ${getBadgeClass(first.status)}">${esc(first.status)}</span></div>`
-      : `<div><div class="text-muted small">STT</div>${sttBadge(first.vehicleType, first.dailyNo, 'lg')}</div>
+      : `<div><div class="text-muted small">STT</div>${sttBadge(first.vehicleType, first.dailyNo, 'md')}</div>
          <div class="text-end small"><strong>${esc(first.orderId)}</strong><br>
            <span class="status-badge ${getBadgeClass(first.status)}">${esc(first.status)}</span></div>`;
     const body = tripId
@@ -2695,8 +2696,8 @@
          <ol class="small mb-2 ps-3">${orders.map(o => `<li>${esc(o.customerName)} ${sttBadge(o.vehicleType, o.dailyNo)}</li>`).join('')}</ol>`
       : `<div class="fw-bold">${esc(first.customerName)}</div>
          <small class="text-muted d-block">${esc(first.deliveryAddress)}</small>
-         <small class="d-block text-muted mb-1">${esc((first.items || []).map(i =>
-           `${i.name} (x${(Number(i.qty) || 0) + giftOf(i)}${giftOf(i) ? `, gồm ${giftOf(i)} tặng` : ''})`).join(', '))}</small>`;
+         <div class="chk-pool-items mb-1">${esc((first.items || []).map(i =>
+           `${i.name} (x${(Number(i.qty) || 0) + giftOf(i)}${giftOf(i) ? `, gồm ${giftOf(i)} tặng` : ''})`).join(', '))}</div>`;
     return `
       <div class="col-12 col-md-6 col-xl-4">
         <div class="card shadow-sm h-100">
